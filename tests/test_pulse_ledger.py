@@ -176,3 +176,12 @@ def test_find_story_reports_every_candidate(tmp_path):
 def test_find_story_unknown_names_the_text(tmp_path):
     with pytest.raises(LedgerError, match="nope"):
         find_story(tmp_path, "nope")
+
+
+@pytest.mark.parametrize("text", ["<<<<<<< HEAD\nsessions: []\n=======\n", "a: [\n", "- x\n", "sessions: 3\n"])
+def test_a_damaged_unassigned_file_survives_a_save(tmp_path, text):
+    f = tmp_path / "unassigned.yaml"
+    f.write_text(text)
+    with pytest.raises(LedgerError, match="unassigned.yaml"):
+        save_unassigned(tmp_path, [s()])
+    assert f.read_text() == text

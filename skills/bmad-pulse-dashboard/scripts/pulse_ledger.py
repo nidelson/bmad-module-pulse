@@ -167,6 +167,7 @@ def load_unassigned(ledger: Path) -> list:
 
 
 def save_unassigned(ledger: Path, sessions: list) -> bool:
+    load_unassigned(ledger)  # refuse to overwrite a damaged file
     return _write_if_changed(ledger / UNASSIGNED_FILE, {"sessions": list(sessions)})
 
 
