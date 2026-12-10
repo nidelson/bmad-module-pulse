@@ -28,7 +28,7 @@ For minor changes (typos, small docs tweaks), feel free to delete sections that 
 
 <!-- Describe the test approach. New unit tests? Integration tests? Manual verification? -->
 
-- [ ] `python -m pytest tests/ -v` passes locally
+- [ ] `python -m pytest -v` passes locally
 - [ ] New behavior is covered by tests (or N/A — explain why)
 - [ ] Manual verification in a consumer BMAD project (if relevant)
 
