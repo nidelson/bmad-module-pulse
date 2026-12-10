@@ -192,6 +192,15 @@ def test_the_hours_fall_back_to_the_sessions(tmp_path):
     assert data["categories"]["web"]["samples"][0]["actual_hours"] == 1.5
 
 
+def test_upstream_hours_do_not_enter_the_baseline_sample(tmp_path):
+    root, cfg = project(tmp_path, baseline=True)
+    story = accepted()
+    story["sessions"] = [{"hours": 9.0, "phase": "upstream"}, {"hours": 1.5, "phase": "downstream"}]
+    assert add_baseline_samples(root, cfg, [story]) == []
+    data = yaml.safe_load(cfg.baseline.read_text())
+    assert data["categories"]["web"]["samples"][0]["actual_hours"] == 1.5
+
+
 @pytest.mark.parametrize("metrics", [{"bcp_total": 0}, {"category": ""}, {"actual_hours": 0}])
 def test_a_story_without_a_complete_sample_is_skipped_silently(tmp_path, metrics):
     root, cfg = project(tmp_path)  # no baseline file: it would warn if a sample existed

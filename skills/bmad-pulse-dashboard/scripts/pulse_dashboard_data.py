@@ -3,12 +3,12 @@
 # requires-python = ">=3.9"
 # dependencies = ["pyyaml>=6.0"]
 # ///
-"""One deterministic pass over `sprint-status.yaml` → every dashboard number.
+"""One deterministic pass over the measurement ledger → every dashboard number.
 
 Final slice of #111. This is the entry point the skill calls instead of doing
 arithmetic in prose:
 
-    python3 scripts/pulse_dashboard_data.py --sprint-status <path> [--json]
+    python3 scripts/pulse_dashboard_data.py (--ledger <dir> | --sprint-status <path>) [--json]
 
 The division of labour this establishes:
 
@@ -46,9 +46,11 @@ from pulse_aggregations import (  # noqa: E402
     segment_split,
 )
 from pulse_forecast import capacity_forecast, drift_watchlist  # noqa: E402
+from pulse_ledger import LedgerError, load_all  # noqa: E402
+from pulse_metrics_view import as_pulse_metrics  # noqa: E402
 from pulse_process import process_health_summary  # noqa: E402
 
-__all__ = ["parse_sprint_status", "build_dashboard_data", "render_summary", "main"]
+__all__ = ["parse_sprint_status", "build_dashboard_data", "build_from_ledger", "render_summary", "main"]
 
 
 def parse_sprint_status(text: str) -> dict:
@@ -63,7 +65,16 @@ def build_dashboard_data(sprint_status: dict,
     Read-only over consumer data: nothing here writes a story file, the BCP
     baseline, or any estimate.
     """
-    stories = load_stories((sprint_status or {}).get("pulse_metrics") or {})
+    return _build((sprint_status or {}).get("pulse_metrics") or {}, remaining_bcp_by_category)
+
+
+def build_from_ledger(ledger: Path, remaining_bcp_by_category: Optional[dict] = None) -> dict:
+    """The same numbers, read from the ledger folder (absent or empty: zero stories)."""
+    return _build(as_pulse_metrics(load_all(Path(ledger))), remaining_bcp_by_category)
+
+
+def _build(pulse_metrics: dict, remaining_bcp_by_category: Optional[dict]) -> dict:
+    stories = load_stories(pulse_metrics)
     return {
         "stories_measured": len(stories),
         "predictability": predictability(stories),
@@ -144,7 +155,9 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
         description="Compute every dashboard number deterministically (issue #111)."
     )
-    ap.add_argument("--sprint-status", required=True, type=Path)
+    source = ap.add_mutually_exclusive_group(required=True)
+    source.add_argument("--ledger", type=Path, help="measurement ledger folder")
+    source.add_argument("--sprint-status", type=Path, help="sprint-status.yaml with a pulse_metrics section")
     ap.add_argument(
         "--remaining-bcp",
         type=str,
@@ -154,7 +167,7 @@ def main(argv=None) -> int:
     ap.add_argument("--json", action="store_true", help="emit the full data structure")
     args = ap.parse_args(argv)
 
-    if not args.sprint_status.exists():
+    if args.sprint_status and not args.sprint_status.exists():
         print(f"error: {args.sprint_status} not found", file=sys.stderr)
         return 1
 
@@ -164,9 +177,16 @@ def main(argv=None) -> int:
         print(f"error: --remaining-bcp is not valid JSON: {exc}", file=sys.stderr)
         return 1
 
-    data = build_dashboard_data(
-        parse_sprint_status(args.sprint_status.read_text(encoding="utf-8")), remaining
-    )
+    try:
+        if args.ledger:
+            data = build_from_ledger(args.ledger, remaining)
+        else:
+            data = build_dashboard_data(
+                parse_sprint_status(args.sprint_status.read_text(encoding="utf-8")), remaining
+            )
+    except LedgerError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     print(
         json.dumps(data, indent=2, ensure_ascii=False, default=str)
         if args.json

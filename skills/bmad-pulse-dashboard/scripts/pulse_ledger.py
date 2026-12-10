@@ -37,6 +37,10 @@ class LedgerError(Exception):
     """A ledger problem. The message always names the path or the bad value."""
 
 
+class StoryNotFound(LedgerError):
+    """No story matches the text given to `find_story`."""
+
+
 def _normalize_spec(spec_folder: str) -> str:
     text = spec_folder.replace("\\", "/")
     while text.startswith("./"):
@@ -207,4 +211,4 @@ def find_story(ledger: Path, text: str) -> dict:
                 for x in hits
             )
             raise LedgerError(f"{text!r} matches several stories by {field}: {names}")
-    raise LedgerError(f"no story matches {text!r} by key or id")
+    raise StoryNotFound(f"no story matches {text!r} by key or id")

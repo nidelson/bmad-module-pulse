@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from pulse_config import Config  # noqa: E402
 from pulse_ledger import SAFE_ID, LedgerError, StoryRef, load_all, new_story, save_story  # noqa: E402
+from pulse_metrics_view import actual_hours  # noqa: E402
 
 try:
     import yaml
@@ -129,21 +130,13 @@ def import_legacy(cfg: Config, warn: Optional[Callable[[str], None]] = None) -> 
     return [s["identity"]["key"] for s in stories]
 
 
-def hours_of(story: dict) -> float:
-    """The hours worked: what was recorded, else the sum of the sessions."""
-    recorded = (story.get("metrics") or {}).get("actual_hours")
-    if recorded is not None:
-        return recorded
-    return sum(s.get("hours") or 0 for s in story.get("sessions") or [])
-
-
 def _number(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
 
 
 def _sample(story: dict) -> Optional[dict]:
     metrics = story.get("metrics") or {}
-    hours, total, category = hours_of(story), metrics.get("bcp_total"), metrics.get("category")
+    hours, total, category = actual_hours(story), metrics.get("bcp_total"), metrics.get("category")
     if not (_number(hours) and _number(total) and category):
         return None
     sample = {"category": category, "bcp_total": total, "actual_hours": hours,

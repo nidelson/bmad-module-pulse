@@ -63,7 +63,7 @@ If `resolve_config.py` is unavailable (pre-#2285 install), read `{main_config}` 
 
 The keys this workflow uses:
 
-- `project_name`, `communication_language`
+- `project_name`, `output_folder`, `communication_language`
 - `pulse_data_folder`, `pulse_sprint_status_filename`
 - `pulse_dashboard_folder`, `pulse_dashboard_format`
 - `pulse_include_trend_chart`, `pulse_include_capacity_forecast`
@@ -112,7 +112,8 @@ error measures the estimator.
 
 ### Paths
 
-- `sprint_status_file` = `{pulse_data_folder}/{pulse_sprint_status_filename}`
+- `ledger_dir` = `{output_folder}/pulse` — the measurement ledger, one YAML per story. `output_folder` is the core key resolved in Configuration Loading above (toml, then the `{main_config}` root, then the default `{project-root}/_bmad-output`)
+- `sprint_status_file` = `{pulse_data_folder}/{pulse_sprint_status_filename}` — read only for story statuses where a step refers to them; the numbers do not come from it
 - `dashboard_file` = `{pulse_dashboard_folder}/dashboard.md`
 
 ---
@@ -121,15 +122,21 @@ error measures the estimator.
 
 ### Step 1: Collect Data
 
-1. Read `{sprint_status_file}` in full
-2. Extract all entries from the `pulse_metrics:` section
+1. **Sync the ledger first** — the metrics live in the ledger, not in `{sprint_status_file}`:
+
+   ```bash
+   python3 {skill-root}/scripts/pulse_sync.py sync --project-root {project-root} --json
+   ```
+
+   Show every entry of `warnings` in the report to the user. If the exit code is not 0, stop and show the error: the ledger is damaged or unreadable, and a dashboard from partial data would mislead. The sync also imports any old `pulse_metrics:` section of `{sprint_status_file}` once, without touching that file.
+2. Read the per-story entries: `python3 {skill-root}/scripts/pulse_sync.py get --project-root {project-root}` prints them as JSON, keyed by story, oldest first, open stories last. Every mention of `pulse_metrics` entries below means these entries: same fields as before (`actual_hours`, `leverage_ratio`, `estimate_error_pct`, `leverage_vs_reference`, `bcp_recorded`, `first_pass`, ...), derived from the story's sessions when the story does not record them. For one story, add `--story {story_key}` (prints `null` when there is none).
 3. Group by epic — infer epic_id from the numeric prefix of story_id (e.g. `15.3` → epic 15, `4.4.1` → epic 4)
-4. **Enumerate the scored backlog** (v0.8 forecast input — read-only): scan the story files in the implementation-artifacts folder for stories that carry a `bcp:` block (with `bcp.total`) but have **no entry** in `pulse_metrics:` (i.e. scored but not yet started). These are the remaining work. Sum `bcp.total` by `category` → `remaining_bcp_by_category` (and `remaining_bcp_total`). If the story files cannot be enumerated, fall back to an optional manual total `pulse_forecast_remaining_bcp` (category-less). PULSE reads story files **read-only** — it never writes them, the BCP baseline, or any estimate. An empty backlog → no forecast.
+4. **Enumerate the scored backlog** (v0.8 forecast input — read-only): scan the story files in the implementation-artifacts folder for stories that carry a `bcp:` block (with `bcp.total`) but have **no entry** in the ledger (no `pulse_metrics` entry from `pulse_sync.py get`, i.e. scored but not yet started). These are the remaining work. Sum `bcp.total` by `category` → `remaining_bcp_by_category` (and `remaining_bcp_total`). If the story files cannot be enumerated, fall back to an optional manual total `pulse_forecast_remaining_bcp` (category-less). PULSE reads story files **read-only** — it never writes them, the BCP baseline, or any estimate. An empty backlog → no forecast.
 5. **Compute every aggregation with the deterministic script — do NOT calculate by hand:**
 
    ```bash
    python3 {skill-root}/scripts/pulse_dashboard_data.py \
-     --sprint-status {sprint_status_file} \
+     --ledger {ledger_dir} \
      --remaining-bcp '{"category": bcp, ...}' \
      --json
    ```
@@ -485,7 +492,7 @@ The detail level of the summary must respect `pulse_verbosity`.
 
 ## BEHAVIOR RESTRICTIONS
 
-- If no data exists in the `pulse_metrics:` section, inform and suggest running track-start/track-done first
+- If the ledger has no stories (`pulse_sync.py get` prints `{}`), inform and suggest running a bmad-loop story or track-start/track-done first, then `pulse_sync.py sync`
 - Create the `{pulse_dashboard_folder}` directory if it does not exist
 - Always overwrite dashboard.md (it is the most recent version)
 - The rendered dashboard template above is **PT-BR by default** (section titles, table headers, labels, messages, notes). Keep all technical jargon in English (`h/BCP`, `BCP`, `leverage`, `drift`, `micro`/`story`, field names) and every `{placeholder}` verbatim. If `communication_language` is set to another language, localize the rendered labels/messages accordingly (jargon and placeholders still unchanged); the internal aggregation logic in Step 1 stays English regardless.
@@ -501,7 +508,7 @@ The detail level of the summary must respect `pulse_verbosity`.
 - Never write `estimated_hours_reference` — it is read-only input, derived upstream by the BCP scoring skills.
 - Alavancagem is **reported, never a target**. On the `bcp` path predictability stays the hero and Alavancagem must not be promoted above it. On the other paths predictability may appear as context but must **not** be framed as a property of the team.
 - The BCP Productivity section must only be rendered when at least one story has a `bcp_recorded` block; stories without BCP data render unchanged in all other sections
-- Never read or write the BCP baseline file — BCP productivity is computed purely from `pulse_metrics` fields PULSE itself recorded
+- Never read or write the BCP baseline file — BCP productivity is computed purely from the ledger metrics PULSE itself recorded
 - The v0.8 digest (`digest.md`) is **generated only** — PULSE never calls Slack/Linear or any external API directly; delivery is delegated to the user-configured `on_complete` command (thin, local-first)
 - When reading `process_health.halts`, accept both shapes (integer count and structured list) and degrade gracefully — never crash on legacy data
 
