@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -529,3 +530,42 @@ def test_a_damaged_file_in_the_real_ledger_still_stops_the_sync_and_survives(tmp
     with pytest.raises(LedgerError):
         sync(root, cfg)
     assert path.read_text(encoding="utf-8") == "identity: [unclosed\n"
+
+
+def test_relative_toml_paths_resolve_against_the_project_root(tmp_path, monkeypatch):
+    install_core_resolver(tmp_path, output_folder="docs")
+    with open(tmp_path / "_bmad" / "config.toml", "a", encoding="utf-8") as handle:
+        handle.write('[modules.pulse]\npulse_data_folder = "data"\nbcp_baseline_path = "base/b.yaml"\n')
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    cfg = resolve(tmp_path)
+    assert cfg.ledger == tmp_path / "docs" / "pulse"
+    assert cfg.sprint_status == tmp_path / "data" / "sprint-status.yaml"
+    assert cfg.baseline == tmp_path / "base" / "b.yaml"
+
+
+def test_relative_yaml_paths_and_a_relative_root_resolve_against_the_project_root(tmp_path, monkeypatch):
+    (tmp_path / "_bmad").mkdir()
+    (tmp_path / "_bmad" / "config.yaml").write_text(
+        "output_folder: docs\npulse:\n  pulse_data_folder: data\nbcp:\n  bcp_baseline_path: base/b.yaml\n",
+        encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    cfg = resolve(Path("."))
+    assert cfg.ledger.is_absolute() and cfg.ledger == tmp_path.resolve() / "docs" / "pulse"
+    assert cfg.sprint_status == tmp_path.resolve() / "data" / "sprint-status.yaml"
+    assert cfg.baseline == tmp_path.resolve() / "base" / "b.yaml"
+
+
+def test_cli_from_another_folder_imports_the_legacy_entries(tmp_path):
+    root, _ = project(tmp_path)
+    (root / "_bmad").mkdir()
+    (root / "_bmad" / "config.yaml").write_text("pulse:\n  pulse_data_folder: data\n", encoding="utf-8")
+    write_legacy(resolve(root), {"4-1-old": {"end_ts": "2026-01-01T10:00:00", "actual_hours": 3.0,
+                                              "category": "backend", "bcp_total": 8}})
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    proc = subprocess.run([sys.executable, str(SYNC), "sync", "--project-root", "../proj", "--json"],
+                          capture_output=True, text=True, cwd=elsewhere)
+    assert proc.returncode == 0, proc.stderr
+    assert len(json.loads(proc.stdout)["legacy_imported"]) == 1

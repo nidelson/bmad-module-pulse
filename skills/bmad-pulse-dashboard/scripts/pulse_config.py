@@ -104,7 +104,7 @@ def _pick(layers: list, key: str) -> str:
 
 
 def resolve(project_root: Path) -> Config:
-    root = Path(project_root)
+    root = Path(project_root).resolve()
     layers = _layers(root)
     values = {key: _pick(layers, key) for key in DEFAULTS}
 
@@ -112,12 +112,13 @@ def resolve(project_root: Path) -> Config:
         text = text.replace("{output_folder}", values["output_folder"])
         return text.replace("{project-root}", str(root))
 
-    folder = Path(expand(values["output_folder"]))
-    data_folder = Path(expand(values["pulse_data_folder"]))
+    def under_root(text: str) -> Path:
+        return root / expand(text)  # an absolute value replaces the root
+
     return Config(
-        ledger=folder / "pulse",
-        sprint_status=data_folder / values["pulse_sprint_status_filename"],
-        baseline=Path(expand(values["bcp_baseline_path"])),
+        ledger=under_root(values["output_folder"]) / "pulse",
+        sprint_status=under_root(values["pulse_data_folder"]) / values["pulse_sprint_status_filename"],
+        baseline=under_root(values["bcp_baseline_path"]),
         field_estimated_hours=values["pulse_field_estimated_hours"],
         field_dev_count=values["pulse_field_dev_count"],
         field_category=values["pulse_field_category"],
