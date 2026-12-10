@@ -89,7 +89,10 @@ def _state_index(run_id: str, state: dict) -> tuple:
             warnings.append(f"{run_id}: state tasks is not a mapping")
         return index, warnings
     for key, task in tasks.items():
-        sessions = task.get("sessions") if isinstance(task, dict) else None
+        if not isinstance(task, dict):
+            warnings.append(f"{run_id}: task {key} is not an object")
+            continue
+        sessions = task.get("sessions")
         if not isinstance(sessions, list):
             if sessions is not None:
                 warnings.append(f"{run_id}: task {key} has sessions that are not a list")

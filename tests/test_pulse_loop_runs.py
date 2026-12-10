@@ -210,3 +210,9 @@ def test_pending_task_without_sessions_is_not_warned():
     for task in ({}, {"sessions": None}, {"spec_file": "a.md"}):
         assert read_run("r", "", {"tasks": {"2": task}}).warnings == ()
     assert read_run("r", "", {"tasks": {"2": {"sessions": "x"}}}).warnings != ()
+
+
+def test_a_task_that_is_not_an_object_is_warned():
+    for task in ("x", 5, [], None):
+        run = read_run("r", "", {"tasks": {"2": task}})
+        assert run.warnings == ("r: task 2 is not an object",)
