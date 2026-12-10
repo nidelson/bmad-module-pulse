@@ -193,3 +193,20 @@ def test_non_object_state_and_missing_journal_are_reported(tmp_path):
 
 def test_no_loop_folder_yields_nothing(tmp_path):
     assert list(read_runs(tmp_path)) == []
+
+
+def test_deeply_nested_json_is_unreadable_not_fatal(tmp_path):
+    deep = "[" * 200000
+    run = read_run("r", deep + "\n" + journal(start("2-dev-1", 0)), {})
+    assert len(run.sessions) == 1 and "1 unreadable journal line" in run.warnings[0]
+    folder = tmp_path / ".bmad-loop/runs/rd"
+    folder.mkdir(parents=True)
+    (folder / "journal.jsonl").write_text("", encoding="utf-8")
+    (folder / "state.json").write_text(deep, encoding="utf-8")
+    assert list(read_runs(tmp_path))[0].warnings == ("rd: no readable state.json",)
+
+
+def test_pending_task_without_sessions_is_not_warned():
+    for task in ({}, {"sessions": None}, {"spec_file": "a.md"}):
+        assert read_run("r", "", {"tasks": {"2": task}}).warnings == ()
+    assert read_run("r", "", {"tasks": {"2": {"sessions": "x"}}}).warnings != ()

@@ -70,7 +70,7 @@ def _events(text: str) -> tuple:
             continue
         try:
             event = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             bad += 1
             continue
         if isinstance(event, dict) and _iso(event.get("ts")) is not None:
@@ -91,7 +91,8 @@ def _state_index(run_id: str, state: dict) -> tuple:
     for key, task in tasks.items():
         sessions = task.get("sessions") if isinstance(task, dict) else None
         if not isinstance(sessions, list):
-            warnings.append(f"{run_id}: task {key} has no list of sessions")
+            if sessions is not None:
+                warnings.append(f"{run_id}: task {key} has sessions that are not a list")
             continue
         for item in sessions:
             if isinstance(item, dict) and isinstance(item.get("task_id"), str):
@@ -194,7 +195,7 @@ def read_run(run_id: str, journal: str, state: dict) -> LoopRun:
 def _parse_state(raw) -> Optional[dict]:
     try:
         state = json.loads(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return None
     return state if isinstance(state, dict) else None
 
