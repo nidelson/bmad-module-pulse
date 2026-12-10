@@ -13,7 +13,9 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "skills/bmad-pulse-dashboard/scr
 sys.path.insert(0, str(SCRIPTS))
 
 from pulse_config import resolve  # noqa: E402
-from pulse_ledger import StoryNotFound, StoryRef, find_story, load_all, new_story, save_story, short_id  # noqa: E402
+from pulse_ledger import (  # noqa: E402
+    StoryNotFound, StoryRef, find_story, load_all, new_story, same_story, save_story, short_id,
+)
 from pulse_legacy import import_legacy  # noqa: E402
 from pulse_sync import sync  # noqa: E402
 
@@ -109,6 +111,89 @@ def test_two_entries_of_the_old_file_stay_two_stories(tmp_path):
     write_legacy(cfg, {"15.3": {"actual_hours": 1.0}, "15-3-login": {"actual_hours": 2.0}})
     assert import_legacy(cfg) == ["15.3", "15-3-login"]
     assert import_legacy(cfg) == []
+
+
+# ── two keys with a slug are one story only when they are identical ──────────
+
+
+@pytest.mark.parametrize("ids, key, expected", [
+    (["15.3"], "15-3-login", "15.3"), (["15-3"], "15-3-login", "15-3"), (["15-3-login"], "15.3", "15-3-login"),
+    (["15-3-login"], "15-3", "15-3-login"), (["15.3"], "15-3", "15.3"), (["0.4.3"], "0-4-3-x", "0.4.3"),
+    (["15-3-login"], "15-3-logout", "15-3-logout"), (["5-3-2fa"], "5-3-login", "5-3-login"),
+    (["15.3", "15-3-login"], "15-3-logout", "15-3-logout"),
+])
+def test_a_short_id_matches_only_against_a_bare_number(ids, key, expected):
+    assert same_story(ids, key) == expected
+
+
+def test_two_loop_stories_with_one_number_stay_two(tmp_path):
+    loop_run(tmp_path, "1-1-login", "r1")
+    sync(tmp_path, resolve(tmp_path), recalibrate=False)
+    loop_run(tmp_path, "1-1-onboarding", "r2")
+    report = sync(tmp_path, resolve(tmp_path), recalibrate=False)
+    assert ids(tmp_path) == ["1-1-login", "1-1-onboarding"] and report["stories_accepted"] == ["1-1-onboarding"]
+    assert [len(s["sessions"]) for s in stories(tmp_path)] == [1, 1]
+    assert not any("filed under" in w for w in report["warnings"])
+
+
+def test_a_dated_key_does_not_overwrite_another_of_the_same_day(tmp_path):
+    cli(tmp_path, "set", "--story", "2026-12-09-fix-login", "--accept", "--fields", DONE)
+    r = cli(tmp_path, "set", "--story", "2026-12-09-add-search", "--accept", "--fields", '{"actual_hours": 9}')
+    assert (r.returncode, r.stderr) == (0, "")
+    assert {s["identity"]["id"]: s["metrics"]["actual_hours"] for s in stories(tmp_path)} == {
+        "2026-12-09-add-search": 9, "2026-12-09-fix-login": 2}
+
+
+def test_an_open_legacy_story_is_not_closed_by_another_with_its_number(tmp_path):
+    cfg = resolve(tmp_path)
+    write_legacy(cfg, {"1-1-login": {"start_ts": "2026-01-02T10:00:00"}})
+    import_legacy(cfg)
+    write_legacy(cfg, {"1-1-login": {"start_ts": "2026-01-02T10:00:00"}, "1-1-onboarding": {"actual_hours": 5.0}})
+    assert import_legacy(cfg) == ["1-1-onboarding"]
+    assert {s["identity"]["id"]: s["status"] for s in stories(tmp_path)} == {
+        "1-1-login": "open", "1-1-onboarding": "accepted"}
+
+
+def test_a_short_id_match_never_closes_a_legacy_story(tmp_path):
+    cfg = resolve(tmp_path)
+    write_legacy(cfg, {"1.1": {"start_ts": "2026-01-02T10:00:00"}})
+    import_legacy(cfg)
+    write_legacy(cfg, {"1-1-login": {"actual_hours": 5.0}})
+    notes = []
+    assert import_legacy(cfg, notes.append) == [] and "1.1" in notes[0] and "1-1-login" in notes[0]
+    story, = stories(tmp_path)
+    assert story["status"] == "open" and "actual_hours" not in story["metrics"]
+
+
+def filed(report):
+    return [w for w in report["warnings"] if "filed under" in w]
+
+
+def test_the_sync_says_once_that_it_filed_a_run_under_another_id(tmp_path):
+    cfg = resolve(tmp_path)
+    cli(tmp_path, "set", "--story", "15.3", "--fields", START)
+    loop_run(tmp_path, "15-3-login")
+    assert filed(sync(tmp_path, cfg, recalibrate=False)) == ["r1: 15-3-login filed under the existing story 15.3"]
+    assert filed(sync(tmp_path, cfg, recalibrate=False)) == []
+    loop_run(tmp_path, "15-3-login", "r2")
+    assert filed(sync(tmp_path, cfg, recalibrate=False)) == ["r2: 15-3-login filed under the existing story 15.3"]
+
+
+def test_a_run_that_only_closes_the_story_says_it_once_too(tmp_path):
+    cfg = resolve(tmp_path)
+    cli(tmp_path, "set", "--story", "15.3", "--fields", START)
+    make_run_dir(tmp_path, "r1", {"source": "sprint-status", "tasks": {}},
+                 journal({"ts": 5, "kind": "story-done", "story_key": "15-3-login"}))
+    assert len(filed(sync(tmp_path, cfg, recalibrate=False))) == 1
+    assert filed(sync(tmp_path, cfg, recalibrate=False)) == []
+
+
+def test_set_says_that_it_filed_the_story_under_another_id(tmp_path):
+    loop_run(tmp_path, "15-3-login")
+    sync(tmp_path, resolve(tmp_path), recalibrate=False)
+    r = cli(tmp_path, "set", "--story", "15.3", "--fields", '{"review_cycles": 2}')
+    assert r.stderr == "warning: 15.3 filed under the existing story 15-3-login\n"
+    assert cli(tmp_path, "set", "--story", "15-3-login", "--fields", "{}").stderr == ""
 
 
 # ── a legacy story the old file closes after the import ──────────────────────

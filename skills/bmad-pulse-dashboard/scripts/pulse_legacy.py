@@ -138,18 +138,19 @@ def _add(planned: dict, owners: dict, known: dict, key: str, entry: dict, warn) 
         warn(f"legacy entry {key!r}: spec folders {owners[name]!r} and {ref.spec_folder!r} have the same name, "
              f"so a story of each would share {name}; skipped. Give the folders distinct names")
         return
-    filed = ref if ref.spec_folder else StoryRef(same_story((r.id for r in known if not r.spec_folder), key))
-    if filed in planned:
-        warn(f"legacy entries {planned[filed]['identity']['key']!r} and {key!r} are the same story; "
+    if ref in planned:
+        warn(f"legacy entries {planned[ref]['identity']['key']!r} and {key!r} are the same story; "
              f"the first one was kept")
         return
-    fresh = _story(key, ref, entry)
-    story = _closed(known[filed], fresh) if filed in known else fresh
-    if story is not None:
-        planned[filed] = story
-        _check_dates(key, fresh["metrics"], warn)
-    elif filed != ref:
+    filed = ref if ref.spec_folder else StoryRef(same_story((r.id for r in known if not r.spec_folder), key))
+    if filed != ref:
         warn(f"legacy entry {key!r} is the story {filed.id!r}, already in the ledger; it was not imported")
+        return
+    fresh = _story(key, ref, entry)
+    story = _closed(known[ref], fresh) if ref in known else fresh
+    if story is not None:
+        planned[ref] = story
+        _check_dates(key, fresh["metrics"], warn)
 
 
 def import_legacy(cfg: Config, warn: Optional[Callable[[str], None]] = None) -> list:

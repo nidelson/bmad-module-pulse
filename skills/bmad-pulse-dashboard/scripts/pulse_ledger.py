@@ -78,14 +78,22 @@ def short_id(key: str) -> Optional[str]:
     return ".".join(segments) if len(segments) > 1 else None
 
 
+def _bare(key: str) -> bool:
+    """Whether the key is only its number, as in "15.3" and "15-3"."""
+    return short_id(key) == key.replace("-", ".")
+
+
 def same_story(ids: Iterable[str], key: str) -> str:
     """The id `key` is filed under: itself, or the only one of `ids` with its short id.
 
+    One of the two must be a bare number: two different slugs are two stories.
     `ids` are the stories without a spec folder: inside one, an id is already short.
     """
     known, number = list(ids), short_id(key)
     hits = [i for i in known if number and short_id(i) == number]
-    return hits[0] if key not in known and len(hits) == 1 else key
+    if key in known or len(hits) != 1:
+        return key
+    return hits[0] if _bare(key) or _bare(hits[0]) else key
 
 
 def new_story(ref: StoryRef, key: str, source: str) -> dict:

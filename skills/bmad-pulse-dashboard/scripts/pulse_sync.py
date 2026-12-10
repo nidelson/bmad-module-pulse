@@ -65,11 +65,25 @@ def _load(root: Path, cfg: Config) -> _State:
     return _State(root, cfg, stories, owners, list(loaded), loaded)
 
 
+def _say_refiled(state: _State, run, key: str, ref: StoryRef) -> None:
+    """Warn that the key goes to a story of another id, until the run is in that story."""
+    if ref.id == key:
+        return
+    story = state.stories[(ref.spec_folder, ref.id)]
+    if any(s.story_key == key for s in run.sessions):
+        new = all(s["run"] != run.id for s in story["sessions"])
+    else:  # a run that only closes the story
+        new = story.get("status") != "accepted"
+    if new:
+        state.warn(f"{run.id}: {key} filed under the existing story {ref.id}")
+
+
 def _ref(state: _State, run, key: str):
     """The story a session belongs to, or None (with a warning) when it cannot be filed."""
     ref = StoryRef(key, relative_spec(state.root, run.spec_folder))
     if not ref.spec_folder:
         ref = StoryRef(same_story((i for spec, i in state.stories if not spec), key))
+        _say_refiled(state, run, key, ref)
     try:
         name = ref.filename
     except LedgerError as exc:

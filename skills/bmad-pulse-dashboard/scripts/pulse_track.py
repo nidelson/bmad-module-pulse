@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from pulse_config import Config  # noqa: E402
 from pulse_ledger import (  # noqa: E402
     LedgerError, StoryNotFound, StoryRef, find_story, load_all, load_story, new_story, relative_spec,
-    save_story,
+    save_story, stem_of,
 )
 from pulse_legacy import SOURCE as LEGACY, add_baseline_samples, import_legacy  # noqa: E402
 from pulse_metrics_view import as_pulse_metrics, read_date, story_names  # noqa: E402
@@ -86,9 +86,13 @@ def _locate(cfg: Config, root: Path, key: str, spec_folder: str) -> dict:
         ref = StoryRef(key.rsplit(".", 1)[-1], relative_spec(root, spec_folder))
         return load_story(cfg.ledger, ref) or new_story(ref, key, "manual")
     try:
-        return find_story(cfg.ledger, key)
+        story = find_story(cfg.ledger, key)
     except StoryNotFound:
         return new_story(StoryRef(key), key, "manual")
+    identity = story["identity"]
+    if key not in (str(identity.get("key")), str(identity["id"]), stem_of(story)):
+        _warn(f"{key} filed under the existing story {identity['id']}")
+    return story
 
 
 def _replaced(identity: dict) -> dict:
