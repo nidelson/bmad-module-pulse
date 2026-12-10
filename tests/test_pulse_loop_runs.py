@@ -6,6 +6,8 @@ import sys
 import tarfile
 from pathlib import Path
 
+import pytest
+
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/bmad-pulse-dashboard/scripts"
 sys.path.insert(0, str(SCRIPTS))
 
@@ -191,3 +193,14 @@ def test_done_keeps_only_keys_that_are_stories():
     assert read_run("r", journal(done), {"source": "sprint-status", "tasks": {}}).done == {}
     ok = {"ts": 5, "kind": "story-done", "story_key": "4-1-login"}
     assert list(read_run("r", journal(ok), {"source": "sprint-status", "tasks": {}}).done) == ["4-1-login"]
+
+
+@pytest.mark.parametrize("raw", [None, "{broken", "[1]"])
+def test_a_run_without_a_readable_state_yields_only_its_warning(tmp_path, raw):
+    make_run_dir(tmp_path, "r1", body=journal(
+        start("2-dev-1", 0), end("2-dev-1", 60), {"ts": 90, "kind": "story-done", "story_key": "2"}) + "\n{bad")
+    state = tmp_path / ".bmad-loop/runs/r1/state.json"
+    state.unlink() if raw is None else state.write_text(raw, encoding="utf-8")
+    run, = read_runs(tmp_path)
+    assert (run.sessions, run.done, run.spec_files) == ((), {}, {})
+    assert run.warnings == ("r1: no readable state.json",)

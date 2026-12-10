@@ -43,6 +43,12 @@ def run_script(script: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+@pytest.fixture(autouse=True)
+def outside_a_loop_session(monkeypatch):
+    """The ledger writes nothing inside a loop session, so the suite never runs as one."""
+    monkeypatch.delenv("BMAD_LOOP_TASK_ID", raising=False)
+
+
 @pytest.fixture(scope="session")
 def rule() -> dict:
     return yaml.safe_load(RULE_PATH.read_text(encoding="utf-8"))

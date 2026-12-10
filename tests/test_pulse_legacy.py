@@ -126,14 +126,16 @@ def test_two_entries_for_one_story_keep_the_first(tmp_path):
     assert imported == ["4-2-a"] and "4-2-b" in notes[0] and "4-2-a" in notes[0]
 
 
-def test_two_specs_sharing_a_file_name_stop_the_import_before_any_write(tmp_path):
+def test_two_specs_sharing_a_file_name_keep_the_first_and_skip_the_second(tmp_path):
     def entry(spec):
         return {"actual_hours": 1, "identity": {"story_id": "1.2", "source": "spec-folder",
                                                 "spec_folder": spec}}
-    root, cfg = project_with_legacy(tmp_path, {"1-2-a": entry("one/s"), "1-2-b": entry("two/s")})
-    with pytest.raises(LedgerError):
-        import_legacy(cfg)
-    assert not cfg.ledger.exists()
+    root, cfg = project_with_legacy(tmp_path, {"1-2-a": entry("one/s"), "1-2-b": entry("two/s"),
+                                               "1-3-c": {"actual_hours": 1}})
+    imported, notes = collect(cfg)
+    assert imported == ["1-2-a", "1-3-c"] and len(notes) == 1
+    assert all(word in notes[0] for word in ("1-2-b", "one/s", "two/s", "distinct names"))
+    assert load_story(cfg.ledger, StoryRef("2", "one/s"))["identity"]["key"] == "1-2-a"
 
 
 def test_a_damaged_ledger_stops_the_import(tmp_path):

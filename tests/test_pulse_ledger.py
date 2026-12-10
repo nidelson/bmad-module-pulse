@@ -185,3 +185,12 @@ def test_a_damaged_unassigned_file_survives_a_save(tmp_path, text):
     with pytest.raises(LedgerError, match="unassigned.yaml"):
         save_unassigned(tmp_path, [s()])
     assert f.read_text() == text
+
+
+@pytest.mark.parametrize("name, read", [("stories/s--2.yaml", load_all), ("unassigned.yaml", load_unassigned)])
+def test_a_file_that_is_not_utf8_is_a_ledger_error_naming_it(tmp_path, name, read):
+    path = tmp_path / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"identity: {id: caf\xe9}\n")
+    with pytest.raises(LedgerError, match=name):
+        read(tmp_path)

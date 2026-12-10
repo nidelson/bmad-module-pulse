@@ -176,3 +176,11 @@ def test_track_done_accepts_only_after_the_derived_fields():
     assert "--accept" not in execution[:derived].replace("without `--accept`", "")
     assert "--accept" in execution[derived:]
     assert "no entry, or an entry without `start_ts`" in execution
+
+
+def test_set_on_a_story_of_another_spec_with_the_same_name_exits_2(tmp_path):
+    cfg = resolve(tmp_path)
+    save_story(cfg.ledger, new_story(StoryRef("2", "one/s"), "4.2", "manual"))
+    r = cli(tmp_path, "set", "--story", "4.2", "--spec-folder", "two/s", "--fields", START)
+    assert r.returncode == 2 and "one/s" in r.stderr and "two/s" in r.stderr
+    assert not load_all(cfg.ledger)[0]["metrics"]

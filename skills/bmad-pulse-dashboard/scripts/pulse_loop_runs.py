@@ -233,11 +233,12 @@ def _load_archive(path: Path, run_id: str) -> tuple:
 
 
 def _finish(run_id: str, journal, state, warnings: list) -> LoopRun:
-    if state is None:
-        warnings.append(f"{run_id}: no readable state.json")
-    elif journal is None and not warnings:
+    if state is None:  # without it a session's spec folder is unknown, so nothing can be filed yet
+        return LoopRun(id=run_id, spec_folder="", sessions=(), done={}, spec_files={},
+                       warnings=(*warnings, f"{run_id}: no readable state.json"))
+    if journal is None and not warnings:
         warnings.append(f"{run_id}: no readable journal.jsonl")
-    run = read_run(run_id, journal or "", state or {})
+    run = read_run(run_id, journal or "", state)
     return replace(run, warnings=tuple(warnings) + run.warnings)
 
 

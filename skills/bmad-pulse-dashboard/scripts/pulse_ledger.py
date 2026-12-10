@@ -80,7 +80,10 @@ def new_story(ref: StoryRef, key: str, source: str) -> dict:
 
 
 def _read_yaml(path: Path) -> object:
-    text = path.read_text(encoding="utf-8")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise LedgerError(f"{path}: not UTF-8 text ({exc})") from exc
     if CONFLICT_MARKER.search(text):
         raise LedgerError(f"{path}: unresolved merge conflict markers; resolve them by hand")
     try:

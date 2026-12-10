@@ -306,12 +306,30 @@ def test_an_absolute_spec_folder_inside_the_project_is_made_relative(tmp_path):
     assert the_story(cfg)["identity"]["spec_folder"] == "plans/s"
 
 
-def test_two_specs_with_one_name_stop_the_sync_before_any_write(tmp_path):
+def test_two_specs_with_one_name_are_never_merged(tmp_path):
     root, cfg = project(tmp_path)
     make_run_dir(root, "r2", state_for(root, False, spec="other/s"), run_body(True))
-    with pytest.raises(LedgerError, match="s--2.yaml"):
-        sync(root, cfg)
-    assert not cfg.ledger.exists()
+    report = sync(root, cfg)
+    assert report["stories_accepted"] == ["4.2"]
+    assert the_story(cfg)["identity"]["spec_folder"] == "plans/s"
+    assert {x["run"] for x in the_story(cfg)["sessions"]} == {"r1"}
+    assert {x["run"] for x in load_unassigned(cfg.ledger)} == {"r2"}
+    clash, = [w for w in report["warnings"] if "other/s" in w]
+    assert "plans/s" in clash and "distinct names" in clash
+    before = snapshot(cfg.ledger)
+    sync(root, cfg)
+    assert snapshot(cfg.ledger) == before
+
+
+def test_a_run_whose_state_was_unreadable_is_read_whole_later(tmp_path):
+    root, cfg = project(tmp_path)
+    state = root / ".bmad-loop/runs/r1/state.json"
+    readable = state.read_text(encoding="utf-8")
+    state.write_text("{broken", encoding="utf-8")
+    assert sync(root, cfg)["sessions_added"] == 0 and load_all(cfg.ledger) == []
+    state.write_text(readable, encoding="utf-8")
+    assert sync(root, cfg)["sessions_added"] == 3
+    assert the_story(cfg)["identity"]["spec_folder"] == "plans/s" and load_unassigned(cfg.ledger) == []
 
 
 def test_the_story_file_is_never_written(tmp_path):
@@ -569,3 +587,25 @@ def test_cli_from_another_folder_imports_the_legacy_entries(tmp_path):
                           capture_output=True, text=True, cwd=elsewhere)
     assert proc.returncode == 0, proc.stderr
     assert len(json.loads(proc.stdout)["legacy_imported"]) == 1
+
+
+# ── inside a loop session the sync writes nothing ────────────────────────────
+
+
+def test_a_sync_inside_a_loop_session_writes_nothing(tmp_path, monkeypatch):
+    root, cfg = project(tmp_path, baseline=True, legacy_done="4-1-old")
+    before = snapshot(root)
+    monkeypatch.setenv("BMAD_LOOP_TASK_ID", "2-dev-2")
+    report = sync(root, cfg)
+    assert snapshot(root) == before
+    assert len(report["warnings"]) == 1 and report["warnings"][0].startswith("skipped: loop session")
+    assert not any(v for k, v in report.items() if k != "warnings")
+    monkeypatch.delenv("BMAD_LOOP_TASK_ID")
+    assert list(sync(root, cfg)) == list(report)
+
+
+def test_the_hook_still_syncs_into_the_stage_inside_a_loop_session(tmp_path, monkeypatch):
+    root, cfg = project(tmp_path)
+    monkeypatch.setenv("BMAD_LOOP_TASK_ID", "2-dev-2")
+    stage = stage_sync(root, cfg)
+    assert (stage / "stories/s--2.yaml").exists()

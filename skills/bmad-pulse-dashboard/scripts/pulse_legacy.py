@@ -88,7 +88,7 @@ def _story(key: str, ref: StoryRef, entry: dict) -> dict:
 
 
 def _plan(cfg: Config, warn: Callable[[str], None]) -> list:
-    """The stories to add; raises LedgerError when the ledger itself is damaged or ambiguous."""
+    """The stories to add; raises LedgerError when the ledger itself is damaged."""
     owners, known = {}, set()
     for story in load_all(cfg.ledger):
         ref = StoryRef(str(story["identity"]["id"]), str(story["identity"].get("spec_folder") or ""))
@@ -122,7 +122,9 @@ def _add(planned: dict, owners: dict, known: set, key: str, entry: dict, warn) -
         warn(f"legacy entry {key!r}: {exc}; skipped")
         return
     if owners.setdefault(name, ref.spec_folder) != ref.spec_folder:
-        raise LedgerError(f"{name}: spec folders {owners[name]!r} and {ref.spec_folder!r} share a file name")
+        warn(f"legacy entry {key!r}: spec folders {owners[name]!r} and {ref.spec_folder!r} have the same name, "
+             f"so a story of each would share {name}; skipped. Give the folders distinct names")
+        return
     if ref in planned:
         warn(f"legacy entries {planned[ref]['identity']['key']!r} and {key!r} are the same story; "
              f"the first one was kept")

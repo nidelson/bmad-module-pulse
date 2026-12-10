@@ -30,10 +30,11 @@ from pulse_ledger import (  # noqa: E402
 from pulse_legacy import add_baseline_samples, import_legacy  # noqa: E402
 from pulse_loop_runs import read_runs  # noqa: E402
 from pulse_story_metrics import epic_of, read_story_file, refresh_metrics  # noqa: E402
-from pulse_track import SKIPPED, get, ident as _ident, set_fields  # noqa: E402
+from pulse_track import SKIPPED, get, ident as _ident, in_loop_session, set_fields  # noqa: E402
 from pulse_usage import read_usage  # noqa: E402
 
 SOURCE = "bmad-loop"
+LOOP_SESSION = "skipped: loop session; nothing was written, the next sync in the main checkout reads this run"
 
 
 @dataclass
@@ -73,7 +74,9 @@ def _ref(state: _State, run, key: str):
         return None
     other = state.owners.setdefault(name, ref.spec_folder)
     if other != ref.spec_folder:
-        raise LedgerError(f"{name}: spec folders {other!r} and {ref.spec_folder!r} share a file name")
+        state.warn(f"spec folders {other!r} and {ref.spec_folder!r} have the same name, so a story of each would "
+                   f"share {name}; the sessions of {ref.spec_folder!r} are unassigned. Give the folders distinct names")
+        return None
     return ref
 
 
@@ -184,10 +187,18 @@ def _sync_run(state: _State, run) -> None:
         _settle(state, run, key, ref)
 
 
+def _skipped() -> dict:
+    """The report of a sync that did nothing: the ledger is written only in the main checkout."""
+    return {"legacy_imported": [], "runs_read": 0, "sessions_added": 0, "sessions_updated": 0,
+            "stories_accepted": [], "unassigned": 0, "warnings": [LOOP_SESSION]}
+
+
 def sync(project_root: Path, cfg: Config, recalibrate: bool = True) -> dict:
     root = Path(project_root)
     notes: list = []
     into_stage = is_stage(root, cfg.ledger)
+    if in_loop_session() and not into_stage:
+        return _skipped()
     imported = [] if into_stage else import_legacy(cfg, notes.append)
     if into_stage:
         notes += heal_stage(root)
