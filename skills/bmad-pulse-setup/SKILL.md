@@ -266,9 +266,9 @@ python3 ./scripts/inject_customize.py \
 ```
 
 The variant writes to the **same destination** — it replaces the plain template
-rather than adding a second file. Its `on_complete` carries both steps in one
-authored sequence: track-done first, then BCP recalibrate, which reads the
-`actual_hours` that only exists once track-done has finished.
+rather than adding a second file. Its `on_complete` runs track-done and tells
+the agent that closing the story updates the BCP baseline, so the agent does not
+recalibrate the same story a second time.
 
 `--with-bcp` is rejected for `bmad-dev-story` (exit 2): that file carries
 track-start, which recalibration does not extend.
@@ -282,10 +282,10 @@ python3 ./scripts/inject_customize.py \
     --skill bmad-create-story --with-bcp
 ```
 
-This one closes the loop. The templates above run *after* implementation —
-track-done, then recalibrate — and recalibrate checks for `bcp.total` before
-doing anything. Without a hook that produces `bcp.total` in the first place, it
-finds nothing and skips, silently and by design, forever.
+This one closes the loop. The templates above run *after* implementation:
+track-done closes the story, and the close adds a sample to the baseline only
+when the story has a BCP total. Without a hook that produces `bcp.total` in the
+first place, no sample is ever added, silently and by design.
 
 `bmad-create-story` is a core BMAD skill under both architectures. `bmad-build`
 does not replace it: `bmad-build` writes a *spec*, whose frontmatter carries
@@ -378,10 +378,11 @@ checkout would break the next run. `.bmad-loop/cache/` is git-ignored by
 auth and never fails the run: every problem goes to stderr with exit 0, and a
 slow sync is cut off after 60 seconds.
 
-**Tell the user: the ledger is versioned.** The real ledger,
-`{output_folder}/pulse/`, is written by the dashboard (and by `track-done`). Ask
-the user to commit it after running the dashboard and BEFORE launching the loop,
-because the loop refuses a tree that is not clean.
+**Tell the user: what the dashboard changes is versioned.** The dashboard run
+writes the real ledger (as `track-done` does) and more. Ask the user to commit
+what the dashboard run changed (the ledger in `{output_folder}/pulse/`, the BCP
+baseline, the dashboard file if versioned) BEFORE launching the loop, because the
+loop refuses a tree that is not clean.
 
 **If you drive `bmad-build-auto` without `bmad-loop`**, the plugin never fires
 and nothing syncs by itself. Run `/bmad-pulse-track-done <story_id>` after the
@@ -449,13 +450,12 @@ overwriting it would discard every sample the team accumulated. Do **not** pass
 `--force` on a migration; only when the user explicitly asks to start over.
 
 The file records a `config_snapshot` of the three values above alongside an
-empty `categories` map. Categories fill in later, from real `actual_hours`, via
-`bmad-bcp-recalibrate` — until a category reaches `min_samples` it stays on the
+empty `categories` map. Categories fill in later, from real `actual_hours`, each
+time a story is closed — until a category reaches `min_samples` it stays on the
 seed and is marked `is_seed: true`.
 
-> **Why the recalibrate step is not simply always present.** It could be written
-> to check for `bcp.total` and skip when absent — it does exactly that when
-> present. But an instruction the agent reads on every single run, in a project
+> **Why the BCP step is not simply always present.** It would do no harm: the
+> close skips a story that has no BCP total. But an instruction the agent reads on every single run, in a project
 > that will never satisfy it, is not free: it is context spent, and it is one
 > more thing implying the project is missing something. With scoring off, PULSE
 > is the baseline product, not a degraded one. The opt-in lives in which file

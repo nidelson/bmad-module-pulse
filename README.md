@@ -275,7 +275,7 @@ Auto-regenerar `dashboard.md` em cada track-done **garante conflitos de merge** 
 
 A fonte de verdade é o ledger de medições: um arquivo YAML por story em `{output_folder}/pulse/stories/`, versionado no git. Cada dev regenera o dashboard localmente sob demanda, e um arquivo por story evita que PRs paralelas mexam nas mesmas linhas. Nenhum histórico é perdido.
 
-Stories executadas pelo `bmad-loop` dispensam `track-start` e `track-done`: o dashboard sincroniza antes as execuções do loop com o ledger. Faça o commit de `{output_folder}/pulse/` depois de rodar o dashboard e antes de lançar o loop, porque o loop recusa uma árvore que não esteja limpa.
+Stories executadas pelo `bmad-loop` dispensam `track-start` e `track-done`: o dashboard sincroniza antes as execuções do loop com o ledger. Antes de lançar o loop, faça o commit do que o dashboard mudou (o ledger em `{output_folder}/pulse/`, o baseline BCP, o arquivo do dashboard se for versionado), porque o loop recusa uma árvore que não esteja limpa.
 
 ```gitignore
 # .gitignore

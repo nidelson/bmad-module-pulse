@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -137,6 +138,22 @@ def test_skills_write_only_through_the_script(skill):
     assert "pulse_metrics:` section of" not in text
     assert "skipped: loop session" in text
     assert "DO NOT write metrics by hand: only through `pulse_sync.py set`" in text
+
+
+@pytest.mark.parametrize("skill", ["track-start", "track-done", "track-backfill", "dashboard"])
+def test_skills_run_the_scripts_with_uv(skill):
+    """A stock python3 has no PyYAML: the script would exit 2 and nothing would be recorded."""
+    text = workflow(skill)
+    assert not re.findall(r"python3 [^`\n]*pulse_(?:sync|dashboard_data)\.py", text)
+    assert re.search(r"uv run [^`\n]*pulse_sync\.py", text)
+    assert "If `uv` is not available, run the same command with `python3` instead of `uv run`" in text
+
+
+@pytest.mark.parametrize("skill", ["track-done", "track-backfill"])
+def test_the_close_is_what_feeds_the_baseline(skill):
+    text = " ".join(workflow(skill).split())
+    assert "the `set --accept` call adds the story's sample to the BCP baseline" in text
+    assert "belongs to `bmad-bcp-recalibrate`" not in text
 
 
 def test_replace_discards_the_old_run(tmp_path):

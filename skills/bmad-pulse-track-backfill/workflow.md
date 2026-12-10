@@ -98,8 +98,10 @@ The keys this workflow uses:
 
 Metrics live in the measurement ledger, not in the sprint-status file. Never read or write a `pulse_metrics:` section by hand.
 
-- **Read:** `python3 {skill-root}/../bmad-pulse-dashboard/scripts/pulse_sync.py get --project-root {project-root} --story {story_id}` prints the story's entry as JSON (`null` when there is none). Without `--story` it prints every entry, keyed by story. "The story's entry" below is what `get --story` prints, and `pulse_metrics[story].x` names its field `x`.
-- **Write:** `python3 {skill-root}/../bmad-pulse-dashboard/scripts/pulse_sync.py set --project-root {project-root} --story {story_id} --fields '<JSON object>'` (add `--accept`: a backfilled story is finished). The fields merge over what the story already records; a `null` value removes a field. Add `--replace` only when the user confirmed overwriting a previous run: it discards the stored metrics, reopens the story and drops its accepted time, keeping the story's identity and sessions. Add `--spec-folder {spec_folder}` when the story comes from a spec folder. The script prints the resulting entry.
+The commands below use `uv run` because the script needs PyYAML, which its header declares. If `uv` is not available, run the same command with `python3` instead of `uv run`.
+
+- **Read:** `uv run {skill-root}/../bmad-pulse-dashboard/scripts/pulse_sync.py get --project-root {project-root} --story {story_id}` prints the story's entry as JSON (`null` when there is none). Without `--story` it prints every entry, keyed by story. "The story's entry" below is what `get --story` prints, and `pulse_metrics[story].x` names its field `x`.
+- **Write:** `uv run {skill-root}/../bmad-pulse-dashboard/scripts/pulse_sync.py set --project-root {project-root} --story {story_id} --fields '<JSON object>'` (add `--accept`: a backfilled story is finished). The fields merge over what the story already records; a `null` value removes a field. Add `--replace` only when the user confirmed overwriting a previous run: it discards the stored metrics, reopens the story and drops its accepted time, keeping the story's identity and sessions. Add `--spec-folder {spec_folder}` when the story comes from a spec folder. The script prints the resulting entry.
 - **Quoting:** put the JSON in single quotes, as in `--fields '{"review_cycles": 1}'`. For text that contains an apostrophe, write it as `\u0027` inside the JSON.
 - If the script prints `skipped: loop session`, stop without writing anything: the sync records this story. Also stop the workflow's later steps for this story (the confirmation card, the dashboard refresh and `on_complete`).
 
@@ -184,8 +186,10 @@ drift_pct           = round((h_per_bcp_actual - h_per_bcp_estimated)
                             / h_per_bcp_estimated * 100, 1)   # 0.0 if estimated == 0
 ```
 
-This skill does **not** update any BCP baseline — baseline maturation belongs to the
-sibling `bmad-bcp-recalibrate` skill.
+This skill does **not** edit any BCP baseline file. When the story goes from open
+to accepted, the `set --accept` call adds the story's sample to the BCP baseline.
+If it prints a `warning: baseline` line, show it to the user: the story is
+recorded all the same.
 
 **Stable leverage vs frozen reference (issue #65 — only when available):**
 read `estimated_hours_reference` from the story frontmatter (read-only — the
@@ -208,7 +212,7 @@ list. Use these canonical field names so the entry is readable by every other
 PULSE skill:
 
 ```bash
-python3 {skill-root}/../bmad-pulse-dashboard/scripts/pulse_sync.py set --project-root {project-root} --story "1.2" --accept --fields '{
+uv run {skill-root}/../bmad-pulse-dashboard/scripts/pulse_sync.py set --project-root {project-root} --story "1.2" --accept --fields '{
   "start_ts": "2026-05-18T14:00:00",
   "end_ts": "2026-05-18T15:00:00",
   "estimated_hours": 103,
@@ -287,7 +291,7 @@ want this unconditional can set it in `{workflow.on_complete}` instead.
 ## BEHAVIOR RESTRICTIONS
 
 - DO NOT write metrics by hand: only through `pulse_sync.py set`
-- DO NOT write to the story file frontmatter or to any BCP baseline file (`bcp-baseline.yaml`) — `bcp.*` is read-only input owned by `bmad-bcp-score`; baseline recalibration belongs to `bmad-bcp-recalibrate`
+- DO NOT write to the story file frontmatter or to any BCP baseline file (`bcp-baseline.yaml`) — `bcp.*` is read-only input owned by `bmad-bcp-score`; the script behind `set --accept` updates the baseline
 - Every entry this skill writes MUST carry `retroactive: true` — backfilled data is never presented as real-time data
 - Never reconstruct `process_health` or halts — those require live observation; leave them absent
 - If a real-time-tracked entry (has `start_ts`+`end_ts`, no `retroactive` flag) already exists for the story, require explicit confirmation before overwriting

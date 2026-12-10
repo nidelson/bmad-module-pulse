@@ -92,8 +92,10 @@ The keys this workflow uses:
 
 Metrics live in the measurement ledger, not in `{sprint_status_file}`. Never read or write a `pulse_metrics:` section by hand.
 
-- **Read:** `python3 {skill-root}/../bmad-pulse-dashboard/scripts/pulse_sync.py get --project-root {project-root} --story {story_id}` prints the story's entry as JSON (`null` when there is none). Without `--story` it prints every entry, keyed by story. "The story's entry" below is what `get --story` prints, and `pulse_metrics[story].x` names its field `x`.
-- **Write:** `python3 {skill-root}/../bmad-pulse-dashboard/scripts/pulse_sync.py set --project-root {project-root} --story {story_id} --fields '<JSON object>'`. The fields merge over what the story already records; a `null` value removes a field. Add `--replace` only when the user confirmed overwriting a previous run: it discards the stored metrics, reopens the story and drops its accepted time, keeping the story's identity and sessions. Add `--spec-folder {spec_folder}` when the story comes from a spec folder. The script prints the resulting entry.
+The commands below use `uv run` because the script needs PyYAML, which its header declares. If `uv` is not available, run the same command with `python3` instead of `uv run`.
+
+- **Read:** `uv run {skill-root}/../bmad-pulse-dashboard/scripts/pulse_sync.py get --project-root {project-root} --story {story_id}` prints the story's entry as JSON (`null` when there is none). Without `--story` it prints every entry, keyed by story. "The story's entry" below is what `get --story` prints, and `pulse_metrics[story].x` names its field `x`.
+- **Write:** `uv run {skill-root}/../bmad-pulse-dashboard/scripts/pulse_sync.py set --project-root {project-root} --story {story_id} --fields '<JSON object>'`. The fields merge over what the story already records; a `null` value removes a field. Add `--replace` only when the user confirmed overwriting a previous run: it discards the stored metrics, reopens the story and drops its accepted time, keeping the story's identity and sessions. Add `--spec-folder {spec_folder}` when the story comes from a spec folder. The script prints the resulting entry.
 - **Quoting:** put the JSON in single quotes, as in `--fields '{"review_cycles": 1}'`. For text that contains an apostrophe, write it as `\u0027` inside the JSON.
 - If the script prints `skipped: loop session`, stop without writing anything: the sync records this story. Also stop the workflow's later steps for this story (the drift check, the confirmation card and `on_complete`).
 
@@ -144,7 +146,7 @@ Metrics live in the measurement ledger, not in `{sprint_status_file}`. Never rea
    - `bcp_at_start:` with `total`, `rule_version`, `scored_by` taken from the `bcp.*` block
 
    ```bash
-   python3 {skill-root}/../bmad-pulse-dashboard/scripts/pulse_sync.py set --project-root {project-root} --story "5.7" --fields '{
+   uv run {skill-root}/../bmad-pulse-dashboard/scripts/pulse_sync.py set --project-root {project-root} --story "5.7" --fields '{
      "start_ts": "...",
      "estimated_hours": 86.7,
      "estimation_basis": "bcp",

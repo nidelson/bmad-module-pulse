@@ -317,3 +317,19 @@ def test_the_workflow_syncs_then_reads_the_ledger():
     assert text.index("pulse_sync.py sync") < text.index("pulse_dashboard_data.py")
     assert "--ledger {ledger_dir}" in text and "--sprint-status" not in text
     assert "{output_folder}/pulse" in text and "pulse_sync.py get" in text
+
+
+def test_the_docs_name_everything_the_dashboard_run_changes():
+    """The loop refuses a tree that is not clean, and the sync writes more than the ledger."""
+    root = SCRIPTS.parents[2]
+    for name in ("README.md", "README.en.md", "docs/MIGRATION.md", "skills/bmad-pulse-setup/SKILL.md",
+                 "skills/bmad-pulse-dashboard/workflow.md"):
+        text = " ".join((root / name).read_text(encoding="utf-8").split())
+        assert "{output_folder}/pulse/`, " in text, name
+        assert "baseline BCP, " in text or "BCP baseline, " in text, name
+
+
+def test_the_workflow_says_the_sync_updates_the_baseline():
+    text = (SCRIPTS.parent / "workflow.md").read_text(encoding="utf-8")
+    assert "Never read or write the BCP baseline file" not in text
+    assert "Never edit the BCP baseline file by hand" in text and "the sync updates it" in text

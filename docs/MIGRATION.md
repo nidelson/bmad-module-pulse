@@ -24,8 +24,9 @@ skip to the version you are migrating from.
 2. Run `/bmad-pulse-dashboard`. It syncs first and imports the old
    `pulse_metrics:` section once. That section stays untouched in
    `sprint-status.yaml`.
-3. Commit `{output_folder}/pulse/`, and do it **before launching the loop**:
-   `bmad-loop` refuses to start on a tree that is not clean.
+3. Commit what the dashboard run changed (the ledger in `{output_folder}/pulse/`,
+   the BCP baseline, the dashboard file if versioned), and do it **before launching
+   the loop**: `bmad-loop` refuses to start on a tree that is not clean.
 4. If a CI workflow regenerates the dashboard, change its path filter from
    `**/sprint-status.yaml` to `**/pulse/stories/**`.
 
@@ -35,6 +36,8 @@ skip to the version you are migrating from.
   in the file. The numbers behind the arrows are the same.
 - Stories run by the loop are measured without `track-start` or `track-done`: the
   dashboard reads the loop's runs.
+- The first sync may change the BCP baseline. Stories the loop finished and nobody
+  had closed are measured then, and each one adds its sample.
 - Hours for loop stories are now session time, with the wait between sessions
   excluded. They are not comparable one to one with old wall-clock hours.
 
