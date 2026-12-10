@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.9"
+# dependencies = ["pyyaml>=6.0"]
+# ///
+"""Read and write one story's measurements in the ledger: `get` and `set` of `pulse_sync.py`.
+
+`set` is how the manual tracking skills record a story. Inside a loop session it writes
+nothing: the sync records that story. No LLM, no network.
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Optional
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from pulse_config import Config  # noqa: E402
+from pulse_ledger import (  # noqa: E402
+    LedgerError, StoryNotFound, StoryRef, find_story, load_all, load_story, new_story, save_story,
+)
+from pulse_legacy import import_legacy  # noqa: E402
+from pulse_metrics_view import as_pulse_metrics, read_date, story_names  # noqa: E402
+
+SKIPPED = "skipped: loop session; nothing was written, the sync records this story"
+DATES = ("start_ts", "end_ts")
+
+
+def ident(story: dict) -> tuple:
+    identity = story["identity"]
+    ref = StoryRef(str(identity["id"]), str(identity.get("spec_folder") or ""))
+    return ref.spec_folder, ref.id
+
+
+def in_loop_session() -> bool:
+    return bool(os.environ.get("BMAD_LOOP_TASK_ID"))
+
+
+def _import_legacy(cfg: Config) -> None:
+    import_legacy(cfg, lambda note: print(f"warning: {note}", file=sys.stderr))
+
+
+def _view(cfg: Config, found: dict) -> dict:
+    stories = load_all(cfg.ledger)
+    names = story_names(stories)
+    return as_pulse_metrics(stories)[names[next(i for i, s in enumerate(stories) if ident(s) == ident(found))]]
+
+
+def get(cfg: Config, story: Optional[str]) -> object:
+    """The ledger as `pulse_metrics` entries: all of them, or the one for `story` (None if unknown)."""
+    if not in_loop_session():  # inside a loop worktree nothing is written
+        _import_legacy(cfg)
+    if story is None:
+        return as_pulse_metrics(load_all(cfg.ledger))
+    try:
+        return _view(cfg, find_story(cfg.ledger, story))
+    except StoryNotFound:
+        return None
+
+
+def parse_fields(text: str) -> dict:
+    try:
+        fields = json.loads(text)
+    except ValueError as exc:
+        raise LedgerError(f"--fields is not valid JSON: {exc}") from exc
+    if not isinstance(fields, dict):
+        raise LedgerError("--fields must be a JSON object")
+    for name in DATES:
+        if fields.get(name) is not None and read_date(fields[name]) is None:
+            raise LedgerError(f"--fields {name} is not a readable date: {fields[name]!r}")
+    return fields
+
+
+def _locate(cfg: Config, key: str, spec_folder: str) -> dict:
+    if spec_folder:
+        ref = StoryRef(key.rsplit(".", 1)[-1], spec_folder)
+        return load_story(cfg.ledger, ref) or new_story(ref, key, "manual")
+    try:
+        return find_story(cfg.ledger, key)
+    except StoryNotFound:
+        return new_story(StoryRef(key), key, "manual")
+
+
+def _merged(story: dict, fields: dict, accept: bool) -> dict:
+    metrics = {k: v for k, v in {**(story.get("metrics") or {}), **fields}.items() if v is not None}
+    merged = {**story, "metrics": metrics}
+    if accept:
+        stamp = fields.get("end_ts") or story.get("accepted_at") \
+            or datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+        merged = {**merged, "status": "accepted", "accepted_at": stamp}
+    return merged
+
+
+def set_fields(cfg: Config, key: str, spec_folder: str, fields_text: str, accept: bool) -> object:
+    """Merge `fields` into the story's metrics; returns the entry, or None inside a loop session."""
+    fields = parse_fields(fields_text)
+    if in_loop_session():
+        return None
+    _import_legacy(cfg)
+    story = _merged(_locate(cfg, key, spec_folder), fields, accept)
+    save_story(cfg.ledger, story)
+    return _view(cfg, story)

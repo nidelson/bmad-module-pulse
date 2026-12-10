@@ -75,7 +75,7 @@ def test_pulse_never_writes_story_frontmatter_or_baseline():
     text = WORKFLOW.read_text()
     assert "baseline" in text.lower()
     assert "read-only" in text.lower() or "DO NOT write" in text
-    assert "DO NOT modify anything outside the `pulse_metrics:` section" in text
+    assert "DO NOT write metrics by hand: only through `pulse_sync.py set`" in text
 
 
 def test_workflow_documents_canonical_mapping_shape():

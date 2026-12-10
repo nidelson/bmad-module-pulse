@@ -8,7 +8,7 @@ config_section: 'pulse'
 
 # Workflow Track Start
 
-**Goal:** Record the implementation start timestamp for a story in the configured sprint-status file.
+**Goal:** Record the implementation start timestamp for a story in the measurement ledger.
 
 **Your Role:** You are Max, recording the start of implementation with precision and zero friction.
 
@@ -86,7 +86,16 @@ The keys this workflow uses:
 ### Paths
 
 - `pulse_data_folder` = resolved from configuration (`pulse` section)
-- `sprint_status_file` = `{pulse_data_folder}/{pulse_sprint_status_filename}`
+- `sprint_status_file` = `{pulse_data_folder}/{pulse_sprint_status_filename}` (read only for story status)
+
+### Ledger access
+
+Metrics live in the measurement ledger, not in `{sprint_status_file}`. Never read or write a `pulse_metrics:` section by hand.
+
+- **Read:** `python3 {skill-root}/../bmad-pulse-dashboard/scripts/pulse_sync.py get --project-root {project-root} --story {story_id}` prints the story's entry as JSON (`null` when there is none). Without `--story` it prints every entry, keyed by story. "The story's entry" below is what `get --story` prints, and `pulse_metrics[story].x` names its field `x`.
+- **Write:** `python3 {skill-root}/../bmad-pulse-dashboard/scripts/pulse_sync.py set --project-root {project-root} --story {story_id} --fields '<JSON object>'`. The fields merge over what the story already records; a `null` value removes a field. Add `--spec-folder {spec_folder}` when the story comes from a spec folder. The script prints the resulting entry.
+- **Quoting:** put the JSON in single quotes, as in `--fields '{"review_cycles": 1}'`. For text that contains an apostrophe, write it as `\u0027` inside the JSON.
+- If the script prints `skipped: loop session`, stop without writing anything: the sync records this story. Also stop the workflow's later steps for this story (the drift check, the confirmation card and `on_complete`).
 
 ---
 
@@ -121,43 +130,42 @@ The keys this workflow uses:
      - This extraction is **read-only** — this skill never writes back to the story frontmatter.
    - The `estimated_hours_reference` field, **only if present** (frozen leverage anchor written by `bmad-bcp-score`, issue #65). It is `bcp.total × reference_h_per_bcp` — a **frozen** denominator for stable leverage that does not collapse as the team calibrates. Capture it read-only for the snapshot in Step 3. This skill never computes it, never reads the BCP baseline, and never writes it back to the story frontmatter. When absent (scoring not enabled, or a story scored before the anchor existed), omit it — behave exactly as today.
 
-### Step 3: Record in the file configured in `pulse_sprint_status_filename`
+### Step 3: Record in the ledger
 
-1. Locate or create the `pulse_metrics:` section in the sprint-status file
-2. Add an entry for the story ID with the following fields:
+1. Run `get --story {story_id}`. If an entry already exists for this story, ask whether to overwrite it.
+2. Run `set` once with these fields as the JSON object (`--fields`):
    - `start_ts`: current ISO 8601 timestamp
    - `estimated_hours`: value extracted from the `pulse_field_estimated_hours` field
    - `dev_count`: value extracted from the `pulse_field_dev_count` field
    - `task_count`: extracted value
    - `category`: value inferred or confirmed by the user (from the categories in `pulse_dev_categories`)
-3. **BCP snapshot (only when a valid `bcp:` block was captured in Step 2):** add to the same story entry:
+3. **BCP snapshot (only when a valid `bcp:` block was captured in Step 2):** add to the same `--fields` object:
    - `estimation_basis: bcp`
    - `bcp_at_start:` with `total`, `rule_version`, `scored_by` taken from the `bcp.*` block
 
-   ```yaml
-   pulse_metrics:
-     "5.7":
-       start_ts: "..."
-       estimated_hours: 86.7
-       estimation_basis: bcp
-       estimated_hours_reference: 105.0   # frozen leverage anchor (issue #65) — only when present
-       bcp_at_start:
-         total: 21
-         rule_version: "1.0"
-         scored_by: bruno
+   ```bash
+   python3 {skill-root}/../bmad-pulse-dashboard/scripts/pulse_sync.py set --project-root {project-root} --story "5.7" --fields '{
+     "start_ts": "...",
+     "estimated_hours": 86.7,
+     "estimation_basis": "bcp",
+     "estimated_hours_reference": 105.0,
+     "bcp_at_start": {"total": 21, "rule_version": "1.0", "scored_by": "bruno"}
+   }'
    ```
+
+   `estimated_hours_reference` is the frozen leverage anchor (issue #65): include it only when present.
 
    When `pulse_estimation_method` is not `bcp` but a valid `bcp:` block is present, the
    snapshot is still recorded as opt-in telemetry (`estimation_basis` reflects the
    configured method, `bcp_at_start` is added alongside). When no valid `bcp:` block is
    present, omit both fields entirely — behave exactly as today.
-4. **Frozen reference snapshot (only when `estimated_hours_reference` was captured in Step 2):** add `estimated_hours_reference` to the same story entry, copied verbatim from the story frontmatter. This is the frozen denominator track-done uses for the stable `leverage_vs_reference` (issue #65). Omit the field entirely when it is absent — it is opt-in telemetry, never fabricated.
+4. **Frozen reference snapshot (only when `estimated_hours_reference` was captured in Step 2):** add `estimated_hours_reference` to the same `--fields` object, copied verbatim from the story frontmatter. This is the frozen denominator track-done uses for the stable `leverage_vs_reference` (issue #65). Omit the field entirely when it is absent — it is opt-in telemetry, never fabricated.
 
 ### Step 4: Estimation drift check (advisory — non-blocking)
 
 This is the v0.7 "action that matters": surface drift at the commitment gate so a
 bad estimate can be caught *before* it becomes a promise. Compute
-`cohort_drift(category, segment)` from the existing `pulse_metrics:` history (see
+`cohort_drift(category, segment)` from the ledger history (`get` without `--story`; see
 the `bmad-pulse-dashboard` aggregation for the canonical definition):
 
 - **Segment** (only when a `bcp.total` was captured this run): `micro` if
@@ -197,11 +205,10 @@ Display:
 
 ## BEHAVIOR RESTRICTIONS
 
-- DO NOT modify anything outside the `pulse_metrics:` section of the sprint-status file
+- DO NOT write metrics by hand: only through `pulse_sync.py set`
 - DO NOT write to the story file frontmatter or to any BCP baseline file — `bcp.*` is read-only input owned by `bmad-bcp-score`, a sibling skill in this module
 - The v0.7 drift advisory (Step 4) is **advisory-only and non-blocking**: it NEVER writes or changes `estimated_hours`, never auto-adjusts the estimate, and never halts the start. It only surfaces a heads-up; the re-estimate decision belongs to the human/agent.
-- If an entry already exists for this story ID in `pulse_metrics:`, ask whether to overwrite
-- Create the `pulse_metrics:` section if it does not exist
+- If an entry already exists for this story in the ledger (`get --story`), ask whether to overwrite
 - Communicate in the language configured in `communication_language`
 
 ---

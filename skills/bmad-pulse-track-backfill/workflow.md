@@ -8,7 +8,7 @@ config_section: 'pulse'
 
 # Workflow Track Backfill
 
-**Goal:** Reconstruct a complete `pulse_metrics:` entry — start, end, and the
+**Goal:** Reconstruct a complete ledger entry — start, end, and the
 same leverage/process math `track-done` produces — for a story whose
 `track-start`/`track-done` were never invoked, marking it `retroactive: true`
 for traceability.
@@ -96,7 +96,15 @@ The keys this workflow uses:
 
 ### Paths
 
-- `sprint_status_file` = `{pulse_data_folder}/{pulse_sprint_status_filename}`
+### Ledger access
+
+Metrics live in the measurement ledger, not in the sprint-status file. Never read or write a `pulse_metrics:` section by hand.
+
+- **Read:** `python3 {skill-root}/../bmad-pulse-dashboard/scripts/pulse_sync.py get --project-root {project-root} --story {story_id}` prints the story's entry as JSON (`null` when there is none). Without `--story` it prints every entry, keyed by story. "The story's entry" below is what `get --story` prints, and `pulse_metrics[story].x` names its field `x`.
+- **Write:** `python3 {skill-root}/../bmad-pulse-dashboard/scripts/pulse_sync.py set --project-root {project-root} --story {story_id} --fields '<JSON object>'` (add `--accept`: a backfilled story is finished). The fields merge over what the story already records; a `null` value removes a field. Add `--spec-folder {spec_folder}` when the story comes from a spec folder. The script prints the resulting entry.
+- **Quoting:** put the JSON in single quotes, as in `--fields '{"review_cycles": 1}'`. For text that contains an apostrophe, write it as `\u0027` inside the JSON.
+- If the script prints `skipped: loop session`, stop without writing anything: the sync records this story. Also stop the workflow's later steps for this story (the confirmation card, the dashboard refresh and `on_complete`).
+
 
 ---
 
@@ -123,7 +131,7 @@ Any of `story_id`, `--hi`, `--hf` missing → prompt the user for the missing va
 
 1. Parse `--hi` and `--hf` to ISO 8601 (`YYYY-MM-DDTHH:MM:SS`). Accept `YYYY-MM-DD HH:MM` and ISO forms; reject anything unparseable with a one-line error and exit.
 2. Require `HF > HI`. If `HF <= HI`, error (`⚠ HF must be after HI`) and exit — never write a non-positive duration.
-3. Read `{sprint_status_file}`. If a `pulse_metrics:` entry already exists for `story_id`:
+3. Run `get --story {story_id}`. If an entry already exists for `story_id`:
    - If it has both `start_ts` and `end_ts` and **no** `retroactive: true`, warn: this looks like real-time tracked data — backfilling would overwrite genuine measurements. Ask for explicit confirmation before proceeding.
    - Otherwise ask whether to overwrite the existing (likely earlier backfill) entry.
 
@@ -193,28 +201,29 @@ the reference, reads the baseline, or writes the story frontmatter.
 
 ### Step 5: Write the Retroactive Entry
 
-In the `pulse_metrics:` section of `{sprint_status_file}`, create or overwrite
-the entry for `story_id`. **Shape note:** PULSE stores `pulse_metrics` as a
-**mapping keyed by story id** (same shape `track-start`/`track-done` write and
-the dashboard reads), not a list. Use that canonical shape so the entry is
-readable by every other PULSE skill:
+Create or overwrite the entry for `story_id` with one `set --accept` call
+(`--accept` takes the accepted time from the `end_ts` field below, so the story is accepted at HF).
+**Shape note:** `get` prints the entries as a **mapping keyed by story id**
+(same shape `track-start`/`track-done` write and the dashboard reads), not a
+list. Use these canonical field names so the entry is readable by every other
+PULSE skill:
 
-```yaml
-pulse_metrics:
-  "1.2":
-    start_ts: "2026-05-18T14:00:00"
-    end_ts: "2026-05-18T15:00:00"
-    estimated_hours: 103
-    dev_count: 1
-    task_count: 4
-    category: backend
-    actual_hours: 1.0          # retroactive backfill: HF 15:00 - HI 14:00
-    review_cycles: 1
-    leverage_ratio: 103.0
-    estimate_error_pct: 99.0   # predictability: |actual - estimated| / estimated (lower is better)
-    first_pass: true
-    retroactive: true
-    retroactive_note: "Data inserted manually via track-backfill — TS/TD not invoked in the original cycle"
+```bash
+python3 {skill-root}/../bmad-pulse-dashboard/scripts/pulse_sync.py set --project-root {project-root} --story "1.2" --accept --fields '{
+  "start_ts": "2026-05-18T14:00:00",
+  "end_ts": "2026-05-18T15:00:00",
+  "estimated_hours": 103,
+  "dev_count": 1,
+  "task_count": 4,
+  "category": "backend",
+  "actual_hours": 1.0,
+  "review_cycles": 1,
+  "leverage_ratio": 103.0,
+  "estimate_error_pct": 99.0,
+  "first_pass": true,
+  "retroactive": true,
+  "retroactive_note": "Data inserted manually via track-backfill — TS/TD not invoked in the original cycle"
+}'
 ```
 
 Rules:
@@ -225,9 +234,9 @@ Rules:
    data from real-time measurement.
 2. `retroactive_note` always records that TS/TD were not invoked in the
    original cycle. Append the user's `--note` text when provided.
-3. Annotate `actual_hours` with a YAML comment showing the HI/HF derivation
-   (or `effective_hours override` when `--effective-hours` was supplied) so the
-   math stays traceable.
+3. Show the `actual_hours` derivation (HI/HF, or `effective_hours override` when
+   `--effective-hours` was supplied) in the card, since JSON has no comments, so
+   the math stays traceable.
 4. Always write `estimate_error_pct` (the per-story **predictability** signal —
    accuracy of plan vs reality, **lower is better**). It is the field that reads
    as previsibilidade per-story; `leverage_ratio` is a 1.0-centered ratio that
@@ -278,12 +287,11 @@ want this unconditional can set it in `{workflow.on_complete}` instead.
 
 ## BEHAVIOR RESTRICTIONS
 
-- DO NOT modify anything outside the `pulse_metrics:` section of `{sprint_status_file}`
+- DO NOT write metrics by hand: only through `pulse_sync.py set`
 - DO NOT write to the story file frontmatter or to any BCP baseline file (`bcp-baseline.yaml`) — `bcp.*` is read-only input owned by `bmad-bcp-score`; baseline recalibration belongs to `bmad-bcp-recalibrate`
 - Every entry this skill writes MUST carry `retroactive: true` — backfilled data is never presented as real-time data
 - Never reconstruct `process_health` or halts — those require live observation; leave them absent
 - If a real-time-tracked entry (has `start_ts`+`end_ts`, no `retroactive` flag) already exists for the story, require explicit confirmation before overwriting
-- Create the `pulse_metrics:` section if it does not exist
 - Communicate in the language configured in `communication_language`
 
 ---

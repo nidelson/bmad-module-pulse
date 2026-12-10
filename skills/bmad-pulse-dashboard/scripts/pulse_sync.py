@@ -9,7 +9,7 @@ The whole ledger is loaded before anything is written, so a damaged file stops
 the sync with nothing changed. Runs and transcripts may vanish later: sessions
 are merged into the ledger, never mirrored from it.
 
-Exit codes: 0=success, 2=ledger or I/O error (or, for `get`, an ambiguous story).
+Exit codes: 0=success, 2=ledger or I/O error (or, for `get` and `set`, an ambiguous story or a bad argument).
 """
 
 from __future__ import annotations
@@ -20,19 +20,18 @@ import os
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from pulse_config import Config, resolve  # noqa: E402
 from pulse_ledger import (  # noqa: E402
-    LedgerError, StoryNotFound, StoryRef, find_story, load_all, load_unassigned,
+    LedgerError, StoryRef, load_all, load_unassigned,
     merge_sessions, new_story, save_story, save_unassigned,
 )
 from pulse_legacy import add_baseline_samples, import_legacy  # noqa: E402
 from pulse_loop_runs import read_runs  # noqa: E402
-from pulse_metrics_view import as_pulse_metrics, story_names  # noqa: E402
 from pulse_story_metrics import epic_of, read_story_file, refresh_metrics  # noqa: E402
+from pulse_track import SKIPPED, get, ident as _ident, set_fields  # noqa: E402
 from pulse_usage import read_usage  # noqa: E402
 
 SOURCE = "bmad-loop"
@@ -55,11 +54,6 @@ class _State:
     def warn(self, message: str) -> None:
         if message not in self.warnings:
             self.warnings.append(message)
-
-
-def _ident(story: dict) -> tuple:
-    ref = StoryRef(str(story["identity"]["id"]), str(story["identity"].get("spec_folder") or ""))
-    return ref.spec_folder, ref.id
 
 
 def _load(root: Path, cfg: Config) -> _State:
@@ -234,29 +228,18 @@ def format_report(report: dict) -> str:
     return "\n".join(lines)
 
 
-def get(cfg: Config, story: Optional[str]) -> object:
-    """The ledger as `pulse_metrics` entries: all of them, or the one for `story` (None if unknown)."""
-    if not os.environ.get("BMAD_LOOP_TASK_ID"):  # inside a loop worktree nothing is written
-        import_legacy(cfg, lambda note: print(f"warning: {note}", file=sys.stderr))
-    stories = load_all(cfg.ledger)
-    entries = as_pulse_metrics(stories)
-    if story is None:
-        return entries
-    try:
-        found = find_story(cfg.ledger, story)
-    except StoryNotFound:
-        return None
-    names = story_names(stories)
-    return entries[names[next(i for i, s in enumerate(stories) if _ident(s) == _ident(found))]]
-
-
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     two = sub.add_parser("get", help="print the ledger as pulse_metrics entries (JSON)")
     two.add_argument("--story", help="story key or id; prints null when nothing matches")
     one = sub.add_parser("sync", help="read loop runs into the ledger")
-    for each in (one, two):
+    three = sub.add_parser("set", help="record one story's measurements by hand (prints the entry)")
+    three.add_argument("--story", required=True, help="story key or id")
+    three.add_argument("--spec-folder", default="", help="spec folder the story belongs to")
+    three.add_argument("--fields", required=True, help="JSON object merged into the metrics; null removes a field")
+    three.add_argument("--accept", action="store_true", help="mark the story accepted")
+    for each in (one, two, three):
         each.add_argument("--project-root", type=Path, required=True)
         each.add_argument("--ledger-dir", type=Path, help="override the configured ledger folder")
     one.add_argument("--no-recalibrate", action="store_true", help="do not add samples to the BCP baseline")
@@ -270,6 +253,10 @@ def main(argv=None) -> int:
             cfg = cfg._replace(ledger=args.ledger_dir)
         if args.command == "get":
             print(json.dumps(get(cfg, args.story), indent=2, ensure_ascii=False, default=str))
+            return 0
+        if args.command == "set":
+            entry = set_fields(cfg, args.story, args.spec_folder, args.fields, args.accept)
+            print(SKIPPED if entry is None else json.dumps(entry, indent=2, ensure_ascii=False, default=str))
             return 0
         report = sync(args.project_root, cfg, not args.no_recalibrate)
     except (LedgerError, OSError) as exc:

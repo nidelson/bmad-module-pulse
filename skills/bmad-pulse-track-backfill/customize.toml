@@ -15,7 +15,7 @@
 activation_steps_prepend = []
 
 # Steps to run after activation but before the workflow begins writing
-# the retroactive entry to pulse_metrics. Overrides append. Use for
+# the retroactive entry to the ledger. Overrides append. Use for
 # context-heavy setup such as fetching the original timestamps from an
 # external system (CI logs, time tracker) before reconstruction.
 
@@ -34,7 +34,7 @@ activation_steps_append = []
 persistent_facts = []
 
 # Scalar: executed when the workflow has written the retroactive entry to
-# pulse_metrics, confirmed it to the user, and run the optional dashboard
+# the ledger, confirmed it to the user, and run the optional dashboard
 # refresh. Override wins (e.g. set "/bmad-pulse-dashboard" to always
 # regenerate). Leave empty for no custom post-completion behavior.
 

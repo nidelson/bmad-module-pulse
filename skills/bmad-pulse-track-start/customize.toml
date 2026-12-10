@@ -15,7 +15,7 @@
 activation_steps_prepend = []
 
 # Steps to run after activation but before the workflow begins writing
-# start_ts to pulse_metrics. Overrides append. Use for context-heavy
+# start_ts to the ledger. Overrides append. Use for context-heavy
 # setup such as fetching additional baseline data.
 
 activation_steps_append = []
@@ -32,7 +32,7 @@ activation_steps_append = []
 
 persistent_facts = []
 
-# Scalar: executed when the workflow has written start_ts to pulse_metrics
+# Scalar: executed when the workflow has written start_ts to the ledger
 # and confirmed the entry to the user. Override wins. Leave empty for
 # no custom post-completion behavior.
 

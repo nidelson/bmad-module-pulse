@@ -199,10 +199,17 @@ def merge_sessions(old: list, new: list) -> list:
     return [by_key[k] for k in sorted(by_key)]
 
 
+def stem_of(story: dict) -> str:
+    """The ledger file name without `.yaml`: unique per story, even when two share a key."""
+    identity = story["identity"]
+    return StoryRef(str(identity["id"]), str(identity.get("spec_folder") or "")).filename[:-len(".yaml")]
+
+
 def find_story(ledger: Path, text: str) -> dict:
     stories = load_all(ledger)
-    for field in ("key", "id"):
-        hits = [x for x in stories if str(x["identity"].get(field)) == text]
+    for field in ("key", "id", "stem"):
+        value = stem_of if field == "stem" else (lambda x: str(x["identity"].get(field)))
+        hits = [x for x in stories if value(x) == text]
         if len(hits) == 1:
             return hits[0]
         if hits:
@@ -211,4 +218,4 @@ def find_story(ledger: Path, text: str) -> dict:
                 for x in hits
             )
             raise LedgerError(f"{text!r} matches several stories by {field}: {names}")
-    raise StoryNotFound(f"no story matches {text!r} by key or id")
+    raise StoryNotFound(f"no story matches {text!r} by key, id or file name")
