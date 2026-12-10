@@ -71,7 +71,11 @@ def _yaml_values(root: Path) -> dict:
     path = root / "_bmad" / "config.yaml"
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError):
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        print(f"warning: {path} is unreadable ({exc}); using defaults, so the ledger may not be "
+              "where the rest of the project expects it", file=sys.stderr)
         return {}
     return data if isinstance(data, dict) else {}
 

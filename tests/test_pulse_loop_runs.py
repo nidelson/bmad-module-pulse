@@ -183,3 +183,11 @@ def test_a_task_that_is_not_an_object_is_warned():
     for task in ("x", 5, [], None):
         run = read_run("r", "", {"tasks": {"2": task}})
         assert run.warnings == ("r: task 2 is not an object",)
+
+
+def test_done_keeps_only_keys_that_are_stories():
+    done = {"ts": 5, "kind": "story-done", "story_key": "dw-fix"}
+    assert read_run("r", journal(done), {"run_type": "sweep", "tasks": {}}).done == {}
+    assert read_run("r", journal(done), {"source": "sprint-status", "tasks": {}}).done == {}
+    ok = {"ts": 5, "kind": "story-done", "story_key": "4-1-login"}
+    assert list(read_run("r", journal(ok), {"source": "sprint-status", "tasks": {}}).done) == ["4-1-login"]

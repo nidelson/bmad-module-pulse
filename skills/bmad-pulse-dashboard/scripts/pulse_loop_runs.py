@@ -188,7 +188,8 @@ def read_run(run_id: str, journal: str, state: dict) -> LoopRun:
     sessions = tuple(_build_session(run_id, state, t, e, index.get(t))
                      for t, e in _fold_pairs(events).items())
     done = {event["story_key"]: _iso(event["ts"]) for event in events
-            if event.get("kind") == "story-done" and isinstance(event.get("story_key"), str)}
+            if event.get("kind") == "story-done" and isinstance(event.get("story_key"), str)
+            and _is_story(state, event["story_key"])}
     folder = state.get("spec_folder")
     return LoopRun(id=run_id, spec_folder=folder if isinstance(folder, str) else "",
                    sessions=sessions, done=done, spec_files=_spec_files(run_id, state),
