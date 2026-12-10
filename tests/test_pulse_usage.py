@@ -127,6 +127,14 @@ def test_a_second_session_sharing_a_codex_transcript_gets_nothing(tmp_path):
     assert (second.usage, second.quality) == ([], "exact")
 
 
+def test_an_unreadable_subagent_file_discards_the_reading(tmp_path):
+    t = write(tmp_path, [assistant("m1", "claude-x", **USAGE)], name="sess.jsonl")
+    (tmp_path / "sess" / "subagents" / "x.jsonl").mkdir(parents=True)
+    r = read_usage(t, None)
+    assert (r.usage, r.quality, r.message_ids, r.skipped_lines) == ([], "unknown", frozenset(), 1)
+    assert read_usage(t, LOOP).quality == "inflated"
+
+
 def test_without_transcript_the_loop_total_is_marked_inflated(tmp_path):
     r = read_usage(str(tmp_path / "gone.jsonl"), LOOP)
     assert r.quality == "inflated"

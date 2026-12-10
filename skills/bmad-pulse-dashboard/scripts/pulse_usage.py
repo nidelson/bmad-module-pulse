@@ -44,8 +44,8 @@ def _json_lines(path: Path) -> Iterator[tuple]:
                     yield number, None
                     continue
                 yield number, obj if isinstance(obj, dict) else None
-    except OSError:
-        return
+    except FileNotFoundError:
+        return  # a vanished transcript is normal; any other OSError propagates
 
 
 def _claude_fields(usage: dict) -> dict:
@@ -160,7 +160,12 @@ def read_usage(transcript: str, loop_usage: Optional[dict], seen: frozenset = fr
     if transcript:
         path = Path(transcript)
         reader = _read_codex if "/.codex/" in path.as_posix() else _read_claude
-        messages, skipped = reader(path)
+        try:
+            messages, skipped = reader(path)
+        except OSError:
+            # Unreadable, not missing: what was read is untrustworthy. Discard
+            # it and count the failure so the sync retries this session.
+            messages, skipped = {}, 1
     if messages:
         return Reading(_aggregate(messages, seen), "exact", frozenset(messages), skipped)
     if loop_usage:
