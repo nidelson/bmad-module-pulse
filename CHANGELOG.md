@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.9.8](https://github.com/nidelson/bmad-module-pulse/compare/v0.9.7...v0.9.8) (2026-12-10)
+
+
+### Features
+
+* **ledger:** measure stories in a ledger that loses nothing ([#130](https://github.com/nidelson/bmad-module-pulse/issues/130)) ([b06069a](https://github.com/nidelson/bmad-module-pulse/commit/b06069ad1ac971f10326a6ca4002c4a7d9082796))
+
+
+### Continuous Integration
+
+* run the tests under skills/ too ([#132](https://github.com/nidelson/bmad-module-pulse/issues/132)) ([66870d4](https://github.com/nidelson/bmad-module-pulse/commit/66870d4d1864cd27f1fa317f2446b992368d9c6a))
+
 ## [0.9.7](https://github.com/nidelson/bmad-module-pulse/compare/v0.9.6...v0.9.7) (2026-09-12)
 
 
