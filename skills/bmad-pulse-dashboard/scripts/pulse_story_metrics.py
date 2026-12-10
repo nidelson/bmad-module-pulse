@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import datetime
+import math
 import sys
 from pathlib import Path
 from typing import Optional
@@ -19,6 +20,7 @@ except ImportError:  # same contract as the other scripts in this repo
     sys.exit(2)
 
 BCP_SCHEMA = "1.0"
+TSHIRT_HOURS = {"S": 2.0, "M": 4.0, "L": 8.0, "XL": 16.0}  # the table of bmad-pulse-track-done
 _SKIP = object()
 
 
@@ -71,6 +73,24 @@ def epic_of(front: Optional[dict]) -> Optional[str]:
     return None if epic is None or epic == "" else str(epic)
 
 
+def _positive(value) -> Optional[float]:
+    try:
+        number = float(value) if not isinstance(value, bool) else 0.0
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) and number > 0 else None
+
+
+def _estimate_in_hours(value, cfg):
+    """The estimate as `bmad-pulse-track-done` converts it; None when it does not give hours."""
+    if cfg.estimation_method == "story_points":
+        points, factor = _positive(value), _positive(cfg.story_point_hours_factor)
+        return round(points * factor, 4) if points and factor else None
+    if cfg.estimation_method in ("tshirt", "t-shirt"):
+        return TSHIRT_HOURS.get(str(value).strip().upper())
+    return value
+
+
 def _bcp_block(metrics: dict, block: dict) -> dict:
     out = {}
     total = _scalar(block.get("total"))
@@ -91,8 +111,14 @@ def refresh_metrics(metrics: dict, front: dict, cfg, label: str) -> tuple:
                          (cfg.field_dev_count, "dev_count"),
                          ("estimated_hours_reference", "estimated_hours_reference")):
         value = _scalar(front.get(source))
-        if value is not _SKIP and value is not None:
-            found[name] = value
+        if value is _SKIP or value is None:
+            continue
+        hours = _estimate_in_hours(value, cfg) if name == "estimated_hours" else value
+        if hours is None:
+            warnings.append(f"{label}: estimate {value!r} cannot be converted to hours "
+                            f"({cfg.estimation_method}, {cfg.story_point_hours_factor!r} h/point); left out")
+        else:
+            found[name] = hours
     block = front.get("bcp")
     if isinstance(block, dict) and str(block.get("schema_version")) == BCP_SCHEMA:
         found.update(_bcp_block({**metrics, **found}, block))

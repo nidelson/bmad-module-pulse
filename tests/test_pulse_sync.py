@@ -397,14 +397,6 @@ def test_config_falls_back_to_the_yaml_bridge(tmp_path):
     assert resolve(tmp_path).ledger == tmp_path / "yy" / "pulse"
 
 
-def test_a_failing_core_resolver_is_reported_not_swallowed(tmp_path, capsys):
-    broken = tmp_path / "broken.py"
-    broken.write_text("import sys\nsys.exit(3)\n", encoding="utf-8")
-    install_core_resolver(tmp_path, "{project-root}/out", resolver=broken)
-    assert resolve(tmp_path).ledger == tmp_path / "_bmad-output" / "pulse"
-    assert "resolve_config.py" in capsys.readouterr().err
-
-
 def test_a_sweep_done_event_accepts_nothing(tmp_path):
     root, cfg = project(tmp_path)
     shutil.rmtree(root / ".bmad-loop")
@@ -414,13 +406,6 @@ def test_a_sweep_done_event_accepts_nothing(tmp_path):
     make_run_dir(root, "r0", {"run_type": "sweep", "tasks": {}},
                  journal(start("dw-fix-dev-1", 0, story_key="dw-fix"), end("dw-fix-dev-1", 60), done))
     assert sync(root, cfg)["stories_accepted"] == [] and not (cfg.ledger / "stories").exists()
-
-
-def test_a_damaged_yaml_bridge_is_reported_not_swallowed(tmp_path, capsys):
-    (tmp_path / "_bmad").mkdir()
-    (tmp_path / "_bmad" / "config.yaml").write_text("output_folder: [unclosed\n", encoding="utf-8")
-    assert resolve(tmp_path).ledger == tmp_path / "_bmad-output" / "pulse"
-    assert "config.yaml" in capsys.readouterr().err
 
 
 def test_stories_without_an_epic_are_keyed_by_spec_and_id(tmp_path):

@@ -26,7 +26,7 @@ from pulse_config import Config, resolve  # noqa: E402
 from pulse_ledger import (  # noqa: E402
     LedgerError, StoryRef, heal_stage, is_stage, load_all, load_stage, load_unassigned,
     merge_sessions, new_story, relative_spec, same_story, save_story, save_unassigned,
-    with_staged_tokens,
+    stem_of, with_staged_tokens,
 )
 from pulse_legacy import add_baseline_samples, import_legacy  # noqa: E402
 from pulse_loop_runs import read_runs  # noqa: E402
@@ -164,7 +164,7 @@ def _settle(state: _State, run, key: str, ref: StoryRef) -> None:
     for problem in problems:
         state.warn(problem)
     if front is not None:
-        metrics, problems = refresh_metrics(story.get("metrics") or {}, front, state.cfg, label)
+        metrics, problems = refresh_metrics(story.get("metrics") or {}, front, state.cfg, stem_of(story))
         story = {**story, "metrics": metrics}
         for problem in problems:
             state.warn(problem)

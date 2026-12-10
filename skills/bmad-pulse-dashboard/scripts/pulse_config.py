@@ -7,7 +7,9 @@
 
 Layers, per key: the core `resolve_config.py` (`[modules.pulse]`, then the
 legacy `[modules.bcp]` for the baseline), the legacy `pulse:` / `bcp:` sections
-of `_bmad/config.yaml`, then the module.yaml default. Kept self-contained on
+of `_bmad/config.yaml`, then the module.yaml default. A layer that is absent is
+skipped; one that is there but cannot be read is an error, because a guess would
+split the ledger in two folders. Kept self-contained on
 purpose: a skill may be installed without its siblings.
 """
 
@@ -25,6 +27,10 @@ except ImportError:  # same contract as the other scripts in this repo
     print("Error: pyyaml is required (PEP 723 dependency)", file=sys.stderr)
     sys.exit(2)
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from pulse_ledger import LedgerError  # noqa: E402
+
 DEFAULTS = {
     "output_folder": "{project-root}/_bmad-output",
     "pulse_data_folder": "{output_folder}/implementation-artifacts",
@@ -33,6 +39,8 @@ DEFAULTS = {
     "pulse_field_estimated_hours": "estimated_hours",
     "pulse_field_dev_count": "dev_count",
     "pulse_field_category": "category",
+    "pulse_estimation_method": "hours",
+    "pulse_story_point_hours_factor": "4.0",
 }
 
 
@@ -43,10 +51,12 @@ class Config(NamedTuple):
     field_estimated_hours: str
     field_dev_count: str
     field_category: str
+    estimation_method: str
+    story_point_hours_factor: str
 
 
 def _core_values(root: Path) -> dict:
-    """Ask the core resolver; a resolver that exists but fails is reported, not ignored."""
+    """Ask the core resolver; one that exists but fails stops PULSE."""
     resolver = root / "_bmad" / "scripts" / "resolve_config.py"
     if not resolver.exists() or not (root / "_bmad" / "config.toml").exists():
         return {}
@@ -61,10 +71,10 @@ def _core_values(root: Path) -> dict:
             raise ValueError("output is not a mapping")
         return parsed
     except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
-        print(f"warning: {resolver} failed ({exc}); using the yaml bridge and defaults, "
-              "so the ledger may not be where the rest of the project expects it",
-              file=sys.stderr)
-        return {}
+        raise LedgerError(
+            f"{resolver} failed ({exc}), so the ledger folder is unknown. The resolver needs Python 3.11 "
+            f"or newer and this is {sys.version.split()[0]}: run the script with `uv run --python 3.11`, "
+            "or with a Python 3.11+") from exc
 
 
 def _yaml_values(root: Path) -> dict:
@@ -74,10 +84,10 @@ def _yaml_values(root: Path) -> dict:
     except FileNotFoundError:
         return {}
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
-        print(f"warning: {path} is unreadable ({exc}); using defaults, so the ledger may not be "
-              "where the rest of the project expects it", file=sys.stderr)
-        return {}
-    return data if isinstance(data, dict) else {}
+        raise LedgerError(f"{path} is unreadable ({exc}), so the ledger folder is unknown; fix the file") from exc
+    if data is not None and not isinstance(data, dict):
+        raise LedgerError(f"{path} is not a mapping, so the ledger folder is unknown; fix the file")
+    return data or {}
 
 
 def _table(value) -> dict:
@@ -122,4 +132,6 @@ def resolve(project_root: Path) -> Config:
         field_estimated_hours=values["pulse_field_estimated_hours"],
         field_dev_count=values["pulse_field_dev_count"],
         field_category=values["pulse_field_category"],
+        estimation_method=values["pulse_estimation_method"],
+        story_point_hours_factor=values["pulse_story_point_hours_factor"],
     )
