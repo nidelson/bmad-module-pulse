@@ -28,6 +28,7 @@ except ImportError:  # same contract as the other scripts in this repo
 
 STORIES_DIR = "stories"
 UNASSIGNED_FILE = "unassigned.yaml"
+STAGE_DIR = Path(".bmad-loop/cache/pulse")  # git-ignored by `bmad-loop init`
 SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 CONFLICT_MARKER = re.compile(r"^(<{7}|>{7})(\s|$)", re.MULTILINE)
 QUALITY_RANK = {"exact": 2, "inflated": 1, "unknown": 0}
@@ -179,9 +180,13 @@ def _rank(session: dict) -> int:
     return QUALITY_RANK.get(session.get("tokens_quality"), 0)
 
 
+def _better_tokens(old: dict, new: dict) -> dict:
+    return new if _rank(new) >= _rank(old) else old
+
+
 def _merge_one(old: dict, new: dict) -> dict:
     base = new if old.get("hours") is None else old
-    tokens_from = new if _rank(new) >= _rank(old) else old
+    tokens_from = _better_tokens(old, new)
     merged = dict(base)
     for field in ("usage", "tokens_quality"):
         if field in tokens_from:
@@ -197,6 +202,45 @@ def merge_sessions(old: list, new: list) -> list:
         key = (session["run"], session["task"])
         by_key[key] = _merge_one(by_key[key], session) if key in by_key else dict(session)
     return [by_key[k] for k in sorted(by_key)]
+
+
+def stage_dir(root: Path) -> Path:
+    return Path(root) / STAGE_DIR
+
+
+def is_stage(root: Path, ledger: Path) -> bool:
+    return Path(ledger).resolve() == stage_dir(root).resolve()
+
+
+def load_stage(root: Path) -> tuple:
+    """Sessions the loop hook staged, by (run, task), and one warning per damaged file.
+
+    The stage is a disposable cache: a file that cannot be read is skipped, never fatal.
+    """
+    stage, found, warnings = stage_dir(root), {}, []
+    paths = sorted((stage / STORIES_DIR).glob("*.yaml")) + [stage / UNASSIGNED_FILE]
+    for path in paths:
+        try:
+            if not path.exists():
+                continue
+            data = _read_story(path) if path.name != UNASSIGNED_FILE else {"sessions": load_unassigned(stage)}
+        except (LedgerError, OSError, UnicodeDecodeError) as exc:
+            warnings.append(f"staging cache ignored for {path}: {exc}")
+            continue
+        for session in data["sessions"]:
+            key = (session.get("run"), session.get("task")) if isinstance(session, dict) else None
+            if key and all(isinstance(part, str) for part in key):
+                found[key] = _better_tokens(found[key], session) if key in found else session
+    return found, warnings
+
+
+def with_staged_tokens(entry: dict, staged: dict) -> dict:
+    """The entry with the staged token reading when that one is better; hours stay the run's."""
+    other = staged.get((entry["run"], entry["task"]))
+    if other is None or _better_tokens(other, entry) is entry:
+        return entry
+    kept = {k: v for k, v in entry.items() if k not in ("usage", "tokens_quality")}
+    return {**kept, **{k: other[k] for k in ("usage", "tokens_quality") if k in other}}
 
 
 def stem_of(story: dict) -> str:

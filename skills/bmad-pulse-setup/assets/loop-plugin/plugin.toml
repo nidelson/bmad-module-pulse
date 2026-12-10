@@ -1,4 +1,4 @@
-# PULSE plugin for `bmad-loop` — closes the measurement after review
+# PULSE plugin for `bmad-loop` — keeps token readings while transcripts exist
 #
 # Drop this directory at `<project>/.bmad-loop/plugins/pulse/` and enable it in
 # `.bmad-loop/policy.toml`:
@@ -10,52 +10,26 @@
 # and a plugin outside the allowlist is never loaded. That gate is deliberate —
 # a plugin runs code inside your run.
 #
-# WHY THIS EXISTS. `track-done` used to hang off the `on_complete` of
-# `bmad-build-auto`, which fires at the end of the DEV session. Under `bmad-loop`
-# the review runs AFTER that, as independent orchestrator sessions, so the
-# measurement closed before review had started. Measured on a real story: 1.05h
-# recorded against a 3.05h span, `first_pass: true` on a story that took three
-# review cycles. Under-measured by 2.9x, and the wrong numbers look plausible.
+# WHAT IT DOES. After each story's commit it runs the dashboard's `pulse_sync.py`
+# into `.bmad-loop/cache/pulse`, a staging ledger. Hours, sessions and story
+# status do not depend on it: the dashboard reads the loop's runs itself. The
+# stage exists because CLI transcripts are deleted after some weeks, and with
+# them the exact token counts. The next normal sync takes the better reading
+# from the stage. Version 1 of this plugin closed the measurement by hand from
+# the journal; the sync replaced that.
 #
-# `post_commit` is the correct seam. The engine emits it from
-# `_finalize_commit_phase`, on the line immediately after the journal records
-# `story-done` — and that function is reached only through `_commit`, which runs
-# after the review loop converged. `_commit` advances the task to COMMITTING,
-# and the engine's own comment says COMMITTING cannot defer: there is no path
-# back into review from there. Verified across 8 real runs in the SIP repo,
-# three of them with multiple review cycles: `story-done` follows the LAST
-# `review-result` every time, zero exceptions.
+# WHY IT MUST NOT DIRTY THE MAIN CHECKOUT. `bmad-loop` refuses to start a run on
+# a tree that is not clean, and then silently skips its automatic sweep and
+# retrospective. A hook that wrote the ledger in the repository would break the
+# next run. The stage sits under `.bmad-loop/cache/`, which `bmad-loop init`
+# git-ignores.
 #
-# WHY NOT `post_story`, WHICH READS AS THE OBVIOUS CHOICE. It satisfies the
-# "after review" requirement too — it was this plugin's seam until 2026-09-10 —
-# but it is structurally unable to RUN. The loop launches a declarative hook
-# with `cwd = ctx.worktree or ctx.repo_root` (`plugins/bus.py`), and by
-# `post_story` the worktree has been deleted by `unit-merged`, so `subprocess`
-# fails with ENOENT before the command's first byte:
-#
-#     23:18:53  review-result
-#     23:19:15  story-done       <- post_commit fires here, worktree alive
-#     23:19:15  unit-merged      <- worktree removed
-#     23:19:36  plugin-hook-error   "[Errno 2] ... /worktrees/<key>"
-#
-# The run still reported `1 done` and the measurement was simply lost — the
-# failure mode this plugin exists to prevent, arriving by a different door.
-# Nothing the plugin writes can survive that: `cwd` is applied by the kernel at
-# fork/exec, so `cd`, an absolute path and `env -C` all die identically, and a
-# `cwd` key in the hook table would be ignored (the loop's manifest parser reads
-# only `cmd`, `timeout_sec`, `blocking`, `fail_closed`). Reported upstream as
-# bmad-loop#779. This plugin does not wait for that fix — `post_commit` is
-# correct on its own terms, not a workaround.
-#
-# WHY NOT `pre_commit` OR `post_review_result`. Both can fire while the story
-# can still take another review cycle, which would capture `review_cycles` and
-# `actual_hours` mid-flight — the 2.9x under-measurement again, renamed.
-#
-# WHY NOT `pre_story` FOR track-start. It fires before everything, including the
-# planning leg of a `spec_checkpoint` run. Stamping `start_ts` there would book
-# the human approval wait — minutes, or a weekend — as development time. That is
-# the same bug at the other end. track-start stays where it is: inside step-03,
-# when the workflow marks the story `in-progress`.
+# WHY `post_commit`, NOT `post_story`. Both fire after review, but the loop
+# launches a declarative hook with `cwd = ctx.worktree or ctx.repo_root`, and by
+# `post_story` the worktree is already deleted: the process dies with ENOENT
+# before the command's first byte, and the run still reports success
+# (bmad-loop#779). `post_commit` fires while the worktree is alive. The script
+# does not use that cwd: the root comes from `BMAD_LOOP_RUN_DIR`.
 
 [plugin]
 name = "pulse"
@@ -65,22 +39,20 @@ name = "pulse"
 # stops measuring without saying so — see the CI load test in the PULSE repo,
 # which asserts the manifest still resolves.
 api_version = 1
-version = "1.0.0"
-description = "Closes PULSE measurement from the loop journal, after review"
+version = "2.0.0"
+description = "Stages the loop's token readings for the PULSE ledger after each commit"
 
 [hooks.post_commit]
-# Deterministic: reads the journal, writes the fields. No agent session, so it
-# costs no tokens, needs no auth, and cannot invent a value. An OAuth session
-# expiring mid-run killed four separate processes during the work that produced
-# this plugin, each with a silent 73-byte stderr — a measurement step that can
-# fail that way is missing exactly when the run was long enough to matter.
-cmd = "uv run --no-cache {scripts}/track-done-from-journal.py"
+# Deterministic: runs a sync script. No agent session, so it costs no tokens,
+# needs no auth, and cannot invent a value. `uv` provides the PyYAML the sync
+# needs (PEP 723 header in the script).
+cmd = "uv run --no-cache {scripts}/sync-ledger.py"
+# The script stops its own sync at 80s; the loop's limit stays above it.
 timeout_sec = 90
 
-# Non-blocking on purpose. A missing measurement is a gap in the baseline; a
-# failed build is a gap in the product. The hook never gets to decide the second
-# one, so it exits 0 on every "cannot measure" path (story deferred, no
-# start_ts, status file absent) and reserves non-zero for "I was asked to write
-# and the data was inconsistent".
+# Non-blocking on purpose. A missing reading is a gap in the stage that the next
+# sync recovers from the run; a failed build is a gap in the product. The hook
+# never gets to decide the second one, so it exits 0 on every path and reports
+# problems on stderr.
 blocking = false
 fail_closed = false

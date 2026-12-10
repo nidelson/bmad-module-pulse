@@ -411,3 +411,99 @@ def test_stories_without_an_epic_are_keyed_by_spec_and_id(tmp_path):
     for run_id, spec in (("r1", "plans/a"), ("r2", "plans/b")):
         make_run_dir(root, run_id, state_for(root, False, spec=spec), run_body(True))
     assert sync(root, cfg)["stories_accepted"] == ["a--2", "b--2"]
+
+
+# ── the staging ledger the loop hook fills while transcripts still exist ─────
+
+
+def stage_of(root, cfg):
+    stage = root / ".bmad-loop/cache/pulse"
+    return stage, cfg._replace(ledger=stage)
+
+
+def stage_sync(root, cfg):
+    stage, stage_cfg = stage_of(root, cfg)
+    sync(root, stage_cfg, recalibrate=False)
+    return stage
+
+
+def total_input(story):
+    return sum(u["input"] for x in story["sessions"] for u in x["usage"])
+
+
+def test_a_token_reading_captured_in_the_stage_survives_the_transcript(tmp_path):
+    root, cfg = project(tmp_path)
+    stage_sync(root, cfg)
+    shutil.rmtree(root / "t")
+    sync(root, cfg)
+    story = the_story(cfg)
+    assert {x["tokens_quality"] for x in story["sessions"]} == {"exact"}
+    assert total_input(story) == 6
+
+
+def test_without_a_stage_a_deleted_transcript_is_not_exact(tmp_path):
+    root, cfg = project(tmp_path)
+    shutil.rmtree(root / "t")
+    sync(root, cfg)
+    assert "exact" not in {x["tokens_quality"] for x in the_story(cfg)["sessions"]}
+
+
+def test_a_worse_reading_in_the_stage_never_replaces_a_better_one(tmp_path):
+    root, cfg = project(tmp_path)
+    shutil.rmtree(root / "t")
+    stage_sync(root, cfg)
+    state_for(root, False)  # the transcripts come back
+    sync(root, cfg)
+    assert {x["tokens_quality"] for x in the_story(cfg)["sessions"]} == {"exact"}
+
+
+def test_hours_and_everything_else_still_come_from_the_run(tmp_path):
+    root, cfg = project(tmp_path)
+    stage = stage_sync(root, cfg)
+    staged = yaml.safe_load((stage / "stories/s--2.yaml").read_text(encoding="utf-8"))
+    staged["sessions"][0]["hours"] = 99.0
+    (stage / "stories/s--2.yaml").write_text(yaml.safe_dump(staged), encoding="utf-8")
+    shutil.rmtree(root / "t")
+    sync(root, cfg)
+    assert sum(x["hours"] for x in the_story(cfg)["sessions"]) == 0.25 + 0.5 + 0.25
+
+
+def test_stage_sessions_of_runs_that_no_longer_exist_are_not_imported(tmp_path):
+    root, cfg = project(tmp_path)
+    stage_sync(root, cfg)
+    shutil.rmtree(root / ".bmad-loop/runs")
+    report = sync(root, cfg)
+    assert load_all(cfg.ledger) == [] and report["sessions_added"] == 0
+
+
+def test_a_damaged_stage_file_is_a_warning_and_the_sync_succeeds(tmp_path):
+    root, cfg = project(tmp_path)
+    stage = stage_sync(root, cfg)
+    corrupt(stage / "stories" / "s--2.yaml")
+    report = sync(root, cfg)
+    assert report["stories_accepted"] == ["4.2"]
+    assert any("s--2.yaml" in w for w in report["warnings"])
+
+
+def test_a_damaged_stage_unassigned_file_is_a_warning_too(tmp_path):
+    root, cfg = project(tmp_path)
+    stage = stage_sync(root, cfg)
+    (stage / "unassigned.yaml").write_text("sessions: oops\n", encoding="utf-8")
+    report = sync(root, cfg)
+    assert report["stories_accepted"] == ["4.2"]
+    assert any("unassigned.yaml" in w for w in report["warnings"])
+
+
+def test_syncing_into_the_stage_does_not_read_it_as_a_stage(tmp_path):
+    root, cfg = project(tmp_path)
+    stage, stage_cfg = stage_of(root, cfg)
+    sync(root, stage_cfg, recalibrate=False)
+    shutil.rmtree(root / "t")
+    report = sync(root, stage_cfg, recalibrate=False)
+    assert report["warnings"] == [] and report["sessions_updated"] == 0
+
+
+def test_the_stage_does_not_import_the_legacy_section(tmp_path):
+    root, cfg = project(tmp_path, legacy_done="4-1-old")
+    stage = stage_sync(root, cfg)
+    assert not (stage / "stories").exists() or all("old" not in p.name for p in (stage / "stories").iterdir())

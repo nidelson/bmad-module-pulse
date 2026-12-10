@@ -273,7 +273,9 @@ Auto-regenerar `dashboard.md` em cada track-done **garante conflitos de merge** 
 
 **1. `dashboard.md` em `.gitignore`** (recomendado para repos com paralelismo)
 
-Fonte de verdade fica em `sprint-status.yaml` sob `pulse_metrics:`. Cada dev regenera localmente sob demanda. Zero conflitos, zero perda de histórico.
+A fonte de verdade é o ledger de medições: um arquivo YAML por story em `{output_folder}/pulse/stories/`, versionado no git. Cada dev regenera o dashboard localmente sob demanda, e um arquivo por story evita que PRs paralelas mexam nas mesmas linhas. Nenhum histórico é perdido.
+
+Stories executadas pelo `bmad-loop` dispensam `track-start` e `track-done`: o dashboard sincroniza antes as execuções do loop com o ledger. Faça o commit de `{output_folder}/pulse/` depois de rodar o dashboard e antes de lançar o loop, porque o loop recusa uma árvore que não esteja limpa.
 
 ```gitignore
 # .gitignore
@@ -289,7 +291,7 @@ Dashboard é regenerado por uma GitHub Action serializada e commitado direto em 
 on:
   push:
     branches: [main]
-    paths: ['**/sprint-status.yaml']
+    paths: ['**/pulse/stories/**']
 jobs:
   regen:
     runs-on: ubuntu-latest

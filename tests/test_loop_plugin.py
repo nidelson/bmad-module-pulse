@@ -1,38 +1,42 @@
-"""The loop plugin closes the measurement AFTER review, and loads at all.
+"""The loop plugin keeps PULSE's ledger current after review, and loads at all.
 
 WHY THIS FILE EXISTS. `track-done` used to hang off the `on_complete` of
 `bmad-build-auto`, which fires at the end of the DEV session. Under `bmad-loop`
 the review runs after that, as independent orchestrator sessions, so the
-measurement closed before review had started. On story 23.3 of the SIP that
-recorded 1.05h against a real 3.05h span and `first_pass: true` on a story that
-took three review cycles — under-measured by 2.9x.
+measurement closed before review had started: one real story recorded 1.05h
+against a 3.05h span and `first_pass: true` on a story that took three review
+cycles. Under-measured by 2.9x.
 
-The premise came from `bmad-build.toml`, where it is TRUE and says so:
-"review has already run inside this workflow via workflow.review_layers".
-Copying the hook carried that sentence across an architecture boundary where it
-does not hold. The tests below pin the boundary itself, not the prose:
-`post_commit` for closing, never `pre_story`, and never the dev-session hook.
+The plugin now syncs the loop's own runs instead of closing a story by hand, and
+it writes into a git-ignored staging ledger: a hook that left files in the main
+checkout would make `bmad-loop` refuse the next run (a tree that is not clean)
+and skip its automatic sweep and retrospective.
 
-The existing template tests assert the CONTENT of an instruction. They cannot
-catch this class of bug, because the text was correct — the firing point was
-not. These assert structure and behaviour instead.
+The tests pin the boundary itself, not prose: `post_commit` for the hook, never
+`pre_story`, and never the dev-session hook. They assert structure and
+behaviour instead of wording.
 """
 from __future__ import annotations
 
-import json
+import importlib.util
+import os
+import shutil
 import subprocess
 import sys
-import textwrap
 import tomllib
 from pathlib import Path
 
 import pytest
 import yaml
 
+from .test_pulse_sync import project
+
 REPO_ROOT = Path(__file__).parents[1]
 PLUGIN_DIR = REPO_ROOT / "skills/bmad-pulse-setup/assets/loop-plugin"
 MANIFEST = PLUGIN_DIR / "plugin.toml"
-SCRIPT = PLUGIN_DIR / "track-done-from-journal.py"
+SCRIPT = PLUGIN_DIR / "sync-ledger.py"
+DASHBOARD = REPO_ROOT / "skills/bmad-pulse-dashboard"
+SETUP = (REPO_ROOT / "skills/bmad-pulse-setup/SKILL.md").read_text(encoding="utf-8")
 
 
 @pytest.fixture(scope="module")
@@ -53,13 +57,12 @@ def test_closing_hook_is_post_commit(manifest: dict):
     to run: the loop launches a declarative hook with
     `cwd = ctx.worktree or ctx.repo_root` (`plugins/bus.py`), and by `post_story`
     the worktree has been deleted by `unit-merged`, so `subprocess.run` dies with
-    ENOENT before the command's first byte. Measured on SIP story 22.2, run
-    20260910-213338-52e4:
+    ENOENT before the command's first byte. Measured on one real run:
 
         23:18:53  review-result
         23:19:15  story-done       <- post_commit fires here, worktree alive
         23:19:15  unit-merged      <- worktree removed
-        23:19:36  plugin-hook-error   "[Errno 2] ... /worktrees/2"
+        23:19:36  plugin-hook-error   "[Errno 2] ... /worktrees/<key>"
 
     The run still reported `1 done`. Reported upstream as bmad-loop#779; this
     hook does not wait for that fix, because `post_commit` is a correct seam on
@@ -112,7 +115,7 @@ def test_command_is_deterministic_not_an_agent(manifest: dict):
     exactly when the run was long enough to matter."""
     cmd = manifest["hooks"]["post_commit"]["cmd"]
     assert "claude" not in cmd
-    assert "track-done-from-journal.py" in cmd
+    assert "sync-ledger.py" in cmd
     assert "{scripts}" in cmd, "must use the loop's own placeholder for its dir"
 
 
@@ -140,7 +143,7 @@ def test_manifest_parses_with_the_loops_own_loader(tmp_path: Path):
     assert "pulse" in found, "the loop's loader did not discover the plugin"
     p = found["pulse"]
     assert [h.stage for h in p.hooks] == ["post_commit"]
-    assert p.render(p.hooks[0].cmd).endswith("track-done-from-journal.py")
+    assert p.render(p.hooks[0].cmd).endswith("sync-ledger.py")
 
 
 def test_manifest_declares_api_version(manifest: dict):
@@ -149,186 +152,111 @@ def test_manifest_declares_api_version(manifest: dict):
     assert manifest["plugin"]["api_version"] == 1
 
 
-def test_the_two_copies_of_the_script_stay_identical():
-    """The script lives twice on purpose: `scripts/` is where the module keeps
-    its executables, `assets/loop-plugin/` is what gets copied into a consumer
-    project. Two copies drift, and the drift is invisible — the installed one
-    runs while the reviewed one is the other file.
-
-    Compared by bytes rather than by mtime or size, so an edit to either side
-    fails here instead of at someone's next run.
-    """
-    a = (REPO_ROOT / "skills/bmad-pulse-setup/scripts/track-done-from-journal.py").read_bytes()
-    b = SCRIPT.read_bytes()
-    assert a == b, (
-        "scripts/ and assets/loop-plugin/ copies diverged — the installed plugin "
-        "would run code nobody reviewed"
-    )
+def test_the_manifest_is_the_second_generation_of_the_plugin(manifest: dict):
+    assert manifest["plugin"]["version"] == "2.0.0"
 
 
-# ── behaviour: the numbers come from the journal ─────────────────────────────
+def test_the_retired_script_is_gone_from_both_places():
+    for folder in ("assets/loop-plugin", "scripts"):
+        assert not (REPO_ROOT / "skills/bmad-pulse-setup" / folder / "track-done-from-journal.py").exists()
 
 
-def journal(tmp: Path, events: list[dict]) -> Path:
-    run = tmp / "run"
-    run.mkdir(parents=True, exist_ok=True)
-    (run / "journal.jsonl").write_text(
-        "\n".join(json.dumps(e) for e in events), encoding="utf-8"
-    )
-    return run
+def test_the_hook_outlasts_neither_its_timeout_nor_the_main_checkout(manifest: dict):
+    spec = importlib.util.spec_from_file_location("sync_ledger", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.SYNC_TIMEOUT_SEC < manifest["hooks"]["post_commit"]["timeout_sec"]
 
 
-def status(tmp: Path, entry: str) -> Path:
-    p = tmp / "_bmad-output/implementation-artifacts"
-    p.mkdir(parents=True, exist_ok=True)
-    f = p / "sprint-status.yaml"
-    f.write_text(entry, encoding="utf-8")
-    return f
-
-
-def run_hook(run_dir: Path, repo: Path, story="3", folder="specs/e23"):
-    return subprocess.run(
-        [sys.executable, str(SCRIPT)],
-        env={
-            "PATH": "/usr/bin:/bin",
-            "BMAD_LOOP_RUN_DIR": str(run_dir),
-            "BMAD_LOOP_STORY_KEY": story,
-            "BMAD_LOOP_REPO_ROOT": str(repo),
-            "BMAD_LOOP_SPEC_FOLDER": folder,
-        },
-        capture_output=True,
-        text=True,
-    )
-
-
-ENTRY = textwrap.dedent(
-    """\
-    pulse_metrics:
-      23-3-piloto:
-        identity:
-          story_id: '23.3'
-          spec_folder: specs/e23
-        start_ts: '2026-09-07T01:42:09'
-        estimated_hours: 0.72
-        end_ts: '2026-09-07T02:45:25'
-        actual_hours: 1.05
-        review_cycles: 1
-        first_pass: true
-    """
-)
-
-# start 01:42:09 · dev + 3 review sessions · story-done 04:45:10
-EVENTS = [
-    {"ts": 1788759729.0, "kind": "session-start", "story_key": "3", "role": "dev"},
-    {"ts": 1788763687.0, "kind": "session-start", "story_key": "3", "role": "review"},
-    {"ts": 1788769088.0, "kind": "session-start", "story_key": "3", "role": "review"},
-    {"ts": 1788769391.0, "kind": "session-start", "story_key": "3", "role": "review"},
-    {"ts": 1788770710.0, "kind": "story-done", "story_key": "3", "commit": "abc123"},
-]
-
-
-def test_end_ts_comes_from_story_done_not_the_dev_session(tmp_path: Path):
-    """The regression itself: the recorded span must cover review."""
-    f = status(tmp_path, ENTRY)
-    r = run_hook(journal(tmp_path, EVENTS), tmp_path)
-    assert r.returncode == 0, r.stderr
-    m = yaml.safe_load(f.read_text())["pulse_metrics"]["23-3-piloto"]
-    assert m["actual_hours"] > 3.0, "the span still stops before review"
-    assert m["review_cycles"] == 3
-    assert m["first_pass"] is False
-
-
-def test_a_story_that_never_finished_is_not_closed(tmp_path: Path):
-    """Deferred, escalated or stopped: writing a completion there would put a
-    finished-looking row on unfinished work. Exits 0 — not measuring is not a
-    build failure."""
-    status(tmp_path, ENTRY)
-    r = run_hook(journal(tmp_path, EVENTS[:-1]), tmp_path)
-    assert r.returncode == 0
-    m = yaml.safe_load(
-        (tmp_path / "_bmad-output/implementation-artifacts/sprint-status.yaml").read_text()
-    )["pulse_metrics"]["23-3-piloto"]
-    assert m["actual_hours"] == 1.05, "an unfinished story was closed anyway"
-
-
-def test_it_refuses_to_guess_which_story_without_a_spec_folder(tmp_path: Path):
-    """In stories mode the key is a bare ordinal (`3`), which is NOT unique:
-    an epic story numbered `0.4.3` also ends in 3. A first version matched on
-    the trailing id alone and, against the real SIP file, wrote 319.54 hours
-    onto an unrelated story — a plausible row in the baseline that prices every
-    story scored after it."""
-    status(tmp_path, ENTRY)
-    r = subprocess.run(
-        [sys.executable, str(SCRIPT)],
-        env={
-            "PATH": "/usr/bin:/bin",
-            "BMAD_LOOP_RUN_DIR": str(journal(tmp_path, EVENTS)),
-            "BMAD_LOOP_STORY_KEY": "3",
-            "BMAD_LOOP_REPO_ROOT": str(tmp_path),
-            # no BMAD_LOOP_SPEC_FOLDER
-        },
-        capture_output=True,
-        text=True,
-    )
-    assert r.returncode == 0
-    m = yaml.safe_load(
-        (tmp_path / "_bmad-output/implementation-artifacts/sprint-status.yaml").read_text()
-    )["pulse_metrics"]["23-3-piloto"]
-    assert m["actual_hours"] == 1.05, "wrote without being able to identify the story"
-
-
-def test_the_write_is_surgical(tmp_path: Path):
-    """`sprint-status.yaml` is curated by hand and read by three tools, none of
-    them validated in CI. A `yaml.safe_dump` round-trip renormalises the whole
-    file — 388/476 lines — and a reviewer who cannot see the one changed line
-    cannot catch a bad write.
-
-    Compared as multisets, not by line index: appending a field shifts every
-    later line, and an index-wise diff would report the untouched neighbour as
-    changed. The question is which lines left and which arrived, not where.
-    """
-    f = status(tmp_path, ENTRY + "  outra-story:\n    actual_hours: 9.99\n")
-    before = f.read_text().splitlines()
-    run_hook(journal(tmp_path, EVENTS), tmp_path)
-    after = f.read_text().splitlines()
-
-    removed = [l for l in before if l not in after]
-    added = [l for l in after if l not in before]
-
-    assert all("outra-story" not in l and "9.99" not in l for l in removed + added), (
-        f"an unrelated entry was touched: {removed + added}"
-    )
-    assert "  outra-story:" in after and "    actual_hours: 9.99" in after
-    assert len(removed) + len(added) <= 12, (
-        f"{len(removed)} removed / {len(added)} added — expected a handful"
-    )
-
-
-# ── the hook must survive a worktree that is already gone ────────────────────
-#
-# WHY. `bmad-loop` runs a declarative hook with `cwd = ctx.worktree or
-# ctx.repo_root` (`plugins/bus.py`). At `post_story` the worktree has ALREADY
-# been removed by `unit-merged`, so that cwd does not exist and the subprocess
-# dies with ENOENT before the script runs a single line. Observed on SIP story
-# 22.2, run 20260910-213338-52e4:
-#
-#     23:19:15  unit-merged          <- worktree removed here
-#     23:19:36  plugin-hook-error    <- pulse, 21s too late
-#     "[Errno 2] No such file or directory: .../worktrees/2"
-#
-# The measurement was lost and the run still reported "1 done". The script
-# itself was never at fault — it resolves everything from BMAD_LOOP_REPO_ROOT,
-# which outlives the merge. What matters is that it must not NEED the worktree
-# as a working directory, and must not read anything relative to it.
-
-
-def test_script_never_resolves_paths_relative_to_the_worktree():
-    """The worktree is gone at `post_story`. Anything the script needs must be
-    resolved from BMAD_LOOP_REPO_ROOT or BMAD_LOOP_RUN_DIR, both of which
-    survive `unit-merged`. A `BMAD_LOOP_WORKTREE` read would reintroduce the
-    ENOENT class even if cwd were fixed."""
+def test_the_script_never_resolves_paths_relative_to_the_worktree():
+    """`bmad-loop` runs a declarative hook with `cwd = ctx.worktree or
+    ctx.repo_root`, and the worktree is deleted before `post_story`. The root
+    comes from `BMAD_LOOP_RUN_DIR`, which lives in the main checkout."""
     src = SCRIPT.read_text(encoding="utf-8")
-    assert "BMAD_LOOP_WORKTREE" not in src, (
-        "the worktree does not exist when post_story fires — resolve from "
-        "BMAD_LOOP_REPO_ROOT instead"
-    )
+    assert "BMAD_LOOP_WORKTREE" not in src
+
+
+# ── behaviour: the hook syncs into the staging ledger ────────────────────────
+
+
+def installed_project(tmp_path: Path, skills_dir: str = ".claude/skills") -> Path:
+    root, _ = project(tmp_path)
+    install_skill(root, skills_dir)
+    return root
+
+
+def install_skill(root: Path, skills_dir: str) -> Path:
+    dest = root / skills_dir / "bmad-pulse-dashboard"
+    shutil.copytree(DASHBOARD, dest, ignore=shutil.ignore_patterns("__pycache__"))
+    return dest
+
+
+def run_hook(root: Path, cwd: Path | None = None, run_dir: Path | None = None, repo: Path | None = None):
+    """Drives the script as the loop does: cwd and REPO_ROOT are the worktree."""
+    where = cwd or root
+    env = {
+        "PATH": os.environ["PATH"],
+        "BMAD_LOOP_RUN_DIR": str(run_dir if run_dir is not None else root / ".bmad-loop/runs/r1"),
+        "BMAD_LOOP_REPO_ROOT": str(repo or where),
+    }
+    return subprocess.run([sys.executable, str(SCRIPT)], cwd=where, env=env,
+                          capture_output=True, text=True, timeout=120)
+
+
+def test_the_hook_stages_the_ledger_and_leaves_the_checkouts_alone(tmp_path: Path):  # issue #129
+    root = installed_project(tmp_path)
+    worktree = root / ".bmad-loop/runs/r1/worktrees/2"
+    worktree.mkdir(parents=True)
+    p = run_hook(root, cwd=worktree)
+    assert p.returncode == 0, p.stderr
+    assert (root / ".bmad-loop/cache/pulse/stories/s--2.yaml").exists()
+    assert not (root / "_bmad-output").exists()
+    assert list(worktree.iterdir()) == []
+
+
+@pytest.mark.parametrize("skills_dir", [".claude/skills", ".agents/skills"])
+def test_the_hook_finds_the_skill_in_any_agent_folder(tmp_path: Path, skills_dir: str):
+    root = installed_project(tmp_path, skills_dir)
+    assert run_hook(root).returncode == 0
+    assert (root / ".bmad-loop/cache/pulse/stories/s--2.yaml").exists()
+
+
+def test_with_several_installed_copies_the_first_in_sorted_order_runs(tmp_path: Path):
+    root = installed_project(tmp_path)
+    stub = install_skill(root, ".agents/skills") / "scripts/pulse_sync.py"
+    stub.write_text("import pathlib, sys\npathlib.Path(sys.argv[sys.argv.index('--project-root') + 1], 'ran').write_text('x')\n")
+    assert run_hook(root).returncode == 0
+    assert (root / "ran").exists()
+
+
+def test_without_the_skill_the_hook_says_so_and_does_not_fail_the_run(tmp_path: Path):
+    root, _ = project(tmp_path)
+    p = run_hook(root)
+    assert p.returncode == 0 and "bmad-pulse-dashboard not found" in p.stderr
+
+
+@pytest.mark.parametrize("run_dir", [Path("elsewhere"), Path("/")])
+def test_an_odd_run_dir_is_reported_and_does_not_fail_the_run(tmp_path: Path, run_dir: Path):
+    root = installed_project(tmp_path)
+    p = run_hook(root, run_dir=run_dir)
+    assert p.returncode == 0 and "BMAD_LOOP_RUN_DIR" in p.stderr
+    assert not (root / ".bmad-loop/cache").exists()
+
+
+def test_a_missing_run_dir_variable_is_reported_and_does_not_fail_the_run(tmp_path: Path):
+    root = installed_project(tmp_path)
+    p = subprocess.run([sys.executable, str(SCRIPT)], cwd=root, env={"PATH": os.environ["PATH"]},
+                       capture_output=True, text=True, timeout=60)
+    assert p.returncode == 0 and "BMAD_LOOP_RUN_DIR" in p.stderr
+
+
+def test_a_failing_sync_is_reported_and_does_not_fail_the_run(tmp_path: Path):
+    root = installed_project(tmp_path)
+    stub = root / ".claude/skills/bmad-pulse-dashboard/scripts/pulse_sync.py"
+    stub.write_text("import sys\nprint('error: ledger is broken', file=sys.stderr)\nsys.exit(2)\n")
+    p = run_hook(root)
+    assert p.returncode == 0 and "ledger is broken" in p.stderr
+
+
+def test_setup_removes_the_retired_script():
+    assert 'rm -f "{project-root}/.bmad-loop/plugins/pulse/track-done-from-journal.py"' in SETUP

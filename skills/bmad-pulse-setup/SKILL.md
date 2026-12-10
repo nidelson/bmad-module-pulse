@@ -173,7 +173,8 @@ detection.
 > layouts look alike from the exit code alone. Injecting the split pair on a
 > `bmad-build` project writes the hooks into workflows the user never invokes:
 > the gate passes, this skill reports success, and auto-tracking never fires.
-> The absence of `pulse_metrics` weeks later is the only symptom.
+> The absence of story files in the ledger (`{output_folder}/pulse/stories/`) weeks
+> later is the only symptom.
 
 ### Cleanup Legacy Markers
 
@@ -317,9 +318,10 @@ customization file is a valid state, so the gap only surfaces later, as a story
 with no `start_ts` and a baseline that never learned from it.
 
 **What the unattended template does differently, and why it is not a downgrade.**
-The template **starts** the measurement and never closes it. Closing belongs to
-the loop plugin (next section) — `on_complete` fires at the end of the DEV
-session, and under an orchestrator the review runs *after* that.
+The template **starts** the measurement and never closes it. Under an orchestrator the
+review runs *after* the DEV session, so `on_complete` is the wrong place to close:
+the dashboard syncs the loop's own runs into the ledger instead (see the loop
+plugin, next section).
 
 **The planning leg is skipped on purpose.** With `spec_checkpoint` enabled the
 workflow runs in two legs — leg 1 plans and halts at `ready-for-dev` having
@@ -335,14 +337,16 @@ here is the end of step-02, once the spec reaches `ready-for-dev` and before
 step-03 implements. A leg-1 halt is the cleanest form of that window: the
 estimate exists and no code does.
 
-### Install the loop plugin — it is what closes the measurement
+### Install the loop plugin — it keeps the token readings
 
-Required whenever the project is driven by `bmad-loop`. Copy the plugin and add
-it to the trust allowlist:
+Required whenever the project is driven by `bmad-loop`. Copy the plugin, remove
+the script an older version installed, and add the plugin to the trust
+allowlist:
 
 ```bash
 mkdir -p "{project-root}/.bmad-loop/plugins/pulse"
 cp ./assets/loop-plugin/* "{project-root}/.bmad-loop/plugins/pulse/"
+rm -f "{project-root}/.bmad-loop/plugins/pulse/track-done-from-journal.py"
 ```
 
 Then, in `{project-root}/.bmad-loop/policy.toml`:
@@ -356,47 +360,31 @@ enabled = ["pulse"]
 and never loads a plugin outside the allowlist — editing that file is a manual
 operator action, outside any run, by design.
 
-**Why closing lives here and not in the template.** `on_complete` fires at the
-end of the DEV session. Under `bmad-loop` the review runs afterwards, as
-independent orchestrator sessions, so a `track-done` anchored there stamps
-`end_ts` before review has started.
+**What the hook does.** After each story's commit (`post_commit`) it runs
+`pulse_sync.py sync` into `{project-root}/.bmad-loop/cache/pulse`, a staging
+ledger. It does not close a story: hours, sessions and status come from the
+loop's own runs, which the dashboard syncs into the ledger. The stage exists
+because CLI transcripts are deleted after some weeks, and with them the exact
+token counts. The hook keeps those counts, and the next sync takes them.
 
-Measured on a real story: `end_ts` at 02:45:25 while review ran 02:48:07 →
-04:45:01 — **1.05h recorded against a 3.05h span**, and `first_pass: true` on a
-story that took three review cycles. Under-measured by 2.9x, with numbers
-plausible enough to enter the baseline unchallenged.
+**Why the stage is not in the repository.** `bmad-loop` refuses to start a run
+on a tree that is not clean, and then skips its automatic sweep and
+retrospective without saying so. A hook that wrote the ledger in the main
+checkout would break the next run. `.bmad-loop/cache/` is git-ignored by
+`bmad-loop init`.
 
-That premise was inherited from `bmad-build.toml`, where it is true and says so
-("review has already run inside this workflow via `workflow.review_layers`").
-Under the loop it is false, and no wording fixes it: no instruction can observe
-a session that has not started.
+**The hook is deterministic — no agent session.** It costs no tokens, needs no
+auth, never fails the run (every problem goes to stderr, exit 0) and stops its
+own sync before the loop's timeout.
 
-`post_story` is the correct seam — the engine emits it after `story-done` and
-after worktree integration, including on the resumed path.
-
-**Recalibration moved with it**, and not only for tidiness: it reads
-`actual_hours`, which only becomes correct once the measurement closes. Left in
-the template it would feed the per-category baseline a number written before
-review — and that baseline prices every story scored afterwards.
-
-**The hook is deterministic — no agent session.** It reads the run's
-`journal.jsonl` and writes the fields:
-
-| field | source |
-| --- | --- |
-| `end_ts` | the `story-done` event |
-| `review_cycles` | count of review sessions (a session that timed out counts — it burned real time that is already inside `actual_hours`) |
-| `first_pass` | derived, not asserted |
-
-So it costs no tokens, needs no auth, and cannot invent a value. During the work
-that produced this plugin an expiring OAuth session killed four separate
-processes, each with a silent 73-byte stderr — a measurement step that fails
-that way is missing exactly when the run was long enough to matter.
+**Tell the user: the ledger is versioned.** The real ledger,
+`{output_folder}/pulse/`, is written by the dashboard (and by `track-done`). Ask
+the user to commit it after running the dashboard and BEFORE launching the loop,
+because the loop refuses a tree that is not clean.
 
 **If you drive `bmad-build-auto` without `bmad-loop`**, the plugin never fires
-and stories carry `start_ts` with no `end_ts`. Close them with
-`/bmad-pulse-track-done <story_id>`, or `bmad-pulse-track-backfill` after the
-fact. An open measurement is visible and fixable; a wrong one is neither.
+and nothing syncs by itself. Run `/bmad-pulse-track-done <story_id>` after the
+story, or `bmad-pulse-track-backfill` after the fact.
 
 ### Give the `bcp_*` settings a home that survives
 

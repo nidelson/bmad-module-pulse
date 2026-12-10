@@ -24,8 +24,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from pulse_config import Config, resolve  # noqa: E402
 from pulse_ledger import (  # noqa: E402
-    LedgerError, StoryRef, load_all, load_unassigned,
-    merge_sessions, new_story, relative_spec, save_story, save_unassigned,
+    LedgerError, StoryRef, is_stage, load_all, load_stage, load_unassigned,
+    merge_sessions, new_story, relative_spec, save_story, save_unassigned, with_staged_tokens,
 )
 from pulse_legacy import add_baseline_samples, import_legacy  # noqa: E402
 from pulse_loop_runs import read_runs  # noqa: E402
@@ -44,6 +44,7 @@ class _State:
     owners: dict
     unassigned: list
     loaded_unassigned: list
+    staged: dict = field(default_factory=dict)
     touched: set = field(default_factory=set)
     warnings: list = field(default_factory=list)
     accepted: list = field(default_factory=list)
@@ -125,7 +126,8 @@ def _read_sessions(state: _State, run, refs: dict) -> None:
         if reading.skipped_lines:
             state.warn(f"{run.id}/{session.task}: {reading.skipped_lines} unreadable transcript line(s)")
         ref = refs.get(session.task)
-        fresh.setdefault(ref, []).append(_entry(session, reading, ref is None))
+        entry = with_staged_tokens(_entry(session, reading, ref is None), state.staged)
+        fresh.setdefault(ref, []).append(entry)
     for ref, entries in fresh.items():
         if ref is None:
             state.unassigned = _merge(state, state.unassigned, entries)
@@ -185,8 +187,12 @@ def _sync_run(state: _State, run) -> None:
 def sync(project_root: Path, cfg: Config, recalibrate: bool = True) -> dict:
     root = Path(project_root)
     notes: list = []
-    imported = import_legacy(cfg, notes.append)
+    into_stage = is_stage(root, cfg.ledger)
+    imported = [] if into_stage else import_legacy(cfg, notes.append)
     state = _load(root, cfg)
+    if not into_stage:
+        state.staged, stage_notes = load_stage(root)
+        notes += stage_notes
     for note in notes:
         state.warn(note)
     runs = sorted(read_runs(root), key=lambda r: r.id)
