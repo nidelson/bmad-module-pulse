@@ -36,3 +36,25 @@ def make_run_dir(root, run_id, state=STATE, body=""):
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "journal.jsonl").write_text(body, encoding="utf-8")
     (folder / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+
+def write_legacy(cfg, entries, raw=None):
+    """Write the old `pulse_metrics` section of sprint-status.yaml (or `raw` text instead)."""
+    import yaml
+    cfg.sprint_status.parent.mkdir(parents=True, exist_ok=True)
+    text = raw if raw is not None else yaml.safe_dump({"pulse_metrics": entries}, sort_keys=False)
+    cfg.sprint_status.write_text(text, encoding="utf-8")
+
+
+def write_baseline(cfg):
+    import yaml
+    cfg.baseline.parent.mkdir(parents=True, exist_ok=True)
+    cfg.baseline.write_text(yaml.safe_dump({"config_snapshot": {"seed": 5.0, "min_samples": 5,
+                                                                "rolling_window": 10},
+                                            "categories": {}}), encoding="utf-8")
+
+
+def baseline_ids(cfg):
+    import yaml
+    data = yaml.safe_load(cfg.baseline.read_text(encoding="utf-8"))
+    return sorted(s["id"] for c in data["categories"].values() for s in c["samples"])

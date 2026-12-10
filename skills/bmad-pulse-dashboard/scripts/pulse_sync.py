@@ -28,6 +28,7 @@ from pulse_ledger import (  # noqa: E402
     LedgerError, StoryRef, load_all, load_unassigned, merge_sessions,
     new_story, save_story, save_unassigned,
 )
+from pulse_legacy import add_baseline_samples, import_legacy  # noqa: E402
 from pulse_loop_runs import read_runs  # noqa: E402
 from pulse_story_metrics import epic_of, read_story_file, refresh_metrics  # noqa: E402
 from pulse_usage import read_usage  # noqa: E402
@@ -195,9 +196,13 @@ def _sync_run(state: _State, run) -> None:
         _settle(state, run, key, ref)
 
 
-def sync(project_root: Path, cfg: Config) -> dict:
+def sync(project_root: Path, cfg: Config, recalibrate: bool = True) -> dict:
     root = Path(project_root)
+    notes: list = []
+    imported = import_legacy(cfg, notes.append)
     state = _load(root, cfg)
+    for note in notes:
+        state.warn(note)
     runs = sorted(read_runs(root), key=lambda r: r.id)
     for run in runs:
         _sync_run(state, run)
@@ -205,9 +210,14 @@ def sync(project_root: Path, cfg: Config) -> dict:
         save_story(cfg.ledger, state.stories[ident])
     if state.unassigned != state.loaded_unassigned:
         save_unassigned(cfg.ledger, state.unassigned)
-    return {"runs_read": len(runs), "sessions_added": state.added, "sessions_updated": state.updated,
-            "stories_accepted": state.accepted, "unassigned": len(state.unassigned),
-            "warnings": state.warnings}
+    if recalibrate:
+        fresh = [state.stories[i] for i in sorted(state.touched)
+                 if state.stories[i]["identity"]["key"] in state.accepted]
+        for note in add_baseline_samples(root, cfg, fresh):
+            state.warn(note)
+    return {"legacy_imported": imported, "runs_read": len(runs), "sessions_added": state.added,
+            "sessions_updated": state.updated, "stories_accepted": state.accepted,
+            "unassigned": len(state.unassigned), "warnings": state.warnings}
 
 
 def format_report(report: dict) -> str:
@@ -215,6 +225,8 @@ def format_report(report: dict) -> str:
              f"Sessions added: {report['sessions_added']}, updated: {report['sessions_updated']}",
              "Stories accepted: " + (", ".join(report["stories_accepted"]) or "none"),
              f"Unassigned sessions: {report['unassigned']}"]
+    if report["legacy_imported"]:
+        lines.insert(0, f"Legacy entries imported: {len(report['legacy_imported'])}")
     if report["warnings"]:
         lines += ["Warnings:"] + [f"  - {w}" for w in report["warnings"]]
     return "\n".join(lines)
@@ -226,6 +238,7 @@ def main(argv=None) -> int:
     one = sub.add_parser("sync", help="read loop runs into the ledger")
     one.add_argument("--project-root", type=Path, required=True)
     one.add_argument("--ledger-dir", type=Path, help="override the configured ledger folder")
+    one.add_argument("--no-recalibrate", action="store_true", help="do not add samples to the BCP baseline")
     one.add_argument("--json", action="store_true", help="print the report as JSON")
     args = parser.parse_args(argv)
     try:
@@ -234,7 +247,7 @@ def main(argv=None) -> int:
         cfg = resolve(args.project_root)
         if args.ledger_dir:
             cfg = cfg._replace(ledger=args.ledger_dir)
-        report = sync(args.project_root, cfg)
+        report = sync(args.project_root, cfg, not args.no_recalibrate)
     except (LedgerError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

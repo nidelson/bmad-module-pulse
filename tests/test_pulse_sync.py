@@ -9,7 +9,7 @@ import pytest
 import yaml
 
 from .conftest import FIXTURES_ROOT, run_script
-from .pulse_helpers import end, journal, make_run_dir, start
+from .pulse_helpers import end, journal, make_run_dir, start, write_baseline, write_legacy
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/bmad-pulse-dashboard/scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -66,7 +66,8 @@ def set_frontmatter(root, **fields):
     path.write_text("---\n" + yaml.safe_dump({**FRONT, **fields}) + "---\n# Story\n", encoding="utf-8")
 
 
-def project(tmp_path, extra_run=None, finished=True, shared_transcript=False):
+def project(tmp_path, extra_run=None, finished=True, shared_transcript=False, *,
+            baseline=False, legacy_start_only=False, legacy_done=None):
     root = tmp_path / "proj"
     root.mkdir()
     set_frontmatter(root)
@@ -77,7 +78,16 @@ def project(tmp_path, extra_run=None, finished=True, shared_transcript=False):
     if extra_run == "sweep":
         make_run_dir(root, "r0", {"run_type": "sweep", "tasks": {}},
                      journal(start("dw-fix-dev-1", 0, story_key="dw-fix"), end("dw-fix-dev-1", 60)))
-    return root, resolve(root)
+    cfg = resolve(root)
+    if baseline:
+        write_baseline(cfg)
+    if legacy_start_only:
+        write_legacy(cfg, {"4-2-x": {"start_ts": "2026-01-02T10:00:00", "identity": {
+            "story_id": "4.2", "source": "spec-folder", "spec_folder": "plans/s"}}})
+    if legacy_done:
+        write_legacy(cfg, {legacy_done: {"end_ts": "2026-01-01T10:00:00", "actual_hours": 3.0,
+                                         "category": "backend", "bcp_total": 8}})
+    return root, cfg
 
 
 def finish_run(root):
