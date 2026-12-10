@@ -24,7 +24,7 @@ resolves and runs them on demand — no manual install step.
 ### Run tests
 
 ```bash
-uv run --group test pytest tests/ -v
+uv run --group test pytest -v
 ```
 
 The test suite includes both unit tests and integration tests (marked with `@pytest.mark.integration`) that spin up fake consumer projects to validate end-to-end skill behavior.
@@ -79,7 +79,7 @@ There is no required reviewer (solo maintainer for now), but the maintainer may 
 Always run the full suite locally before pushing — CI is fast, but failed runs slow everyone down:
 
 ```bash
-python -m pytest tests/ -v
+python -m pytest -v
 ```
 
 ### Pull request flow

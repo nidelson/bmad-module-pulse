@@ -18,7 +18,7 @@ jobs:
           python-version: "3.12"
 
       - name: Run tests
-        run: uv run --group test python -m pytest tests/ -v
+        run: uv run --group test python -m pytest -v
 
       - name: Verify golden snapshots match templates
         run: |
