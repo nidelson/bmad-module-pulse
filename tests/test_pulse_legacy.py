@@ -234,3 +234,16 @@ def test_cli_no_recalibrate_flag(tmp_path):
     root, cfg = project(tmp_path, baseline=True)
     result = run_script(SYNC, "sync", "--project-root", str(root), "--no-recalibrate", "--json")
     assert result.returncode == 0 and baseline_ids(cfg) == []
+
+
+@pytest.mark.parametrize("field", ["start_ts", "end_ts"])
+def test_an_unreadable_date_is_imported_whole_with_a_warning(tmp_path, field):
+    root, cfg = project_with_legacy(tmp_path, {"4-1-login": {"actual_hours": 1.0, field: "yesterday"}})
+    keys, notes = collect(cfg)
+    assert keys == ["4-1-login"] and load_all(cfg.ledger)[0]["metrics"][field] == "yesterday"
+    assert len(notes) == 1 and "4-1-login" in notes[0] and "yesterday" in notes[0] and field in notes[0]
+
+
+def test_readable_dates_are_not_warned_about(tmp_path):
+    root, cfg = project_with_legacy(tmp_path, ENTRY)
+    assert collect(cfg)[1] == []

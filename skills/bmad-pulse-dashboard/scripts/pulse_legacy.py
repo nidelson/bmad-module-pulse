@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from pulse_config import Config  # noqa: E402
 from pulse_ledger import SAFE_ID, LedgerError, StoryRef, load_all, new_story, save_story  # noqa: E402
-from pulse_metrics_view import actual_hours  # noqa: E402
+from pulse_metrics_view import actual_hours, read_date  # noqa: E402
 
 try:
     import yaml
@@ -106,6 +106,14 @@ def _plan(cfg: Config, warn: Callable[[str], None]) -> list:
     return list(planned.values())
 
 
+def _check_dates(key: str, metrics: dict, warn) -> None:
+    for field in ("start_ts", "end_ts"):
+        value = metrics.get(field)
+        if value is not None and read_date(value) is None:
+            warn(f"legacy entry {key!r}: {field} {value!r} is not a date; the story is imported "
+                 f"but sorts as undated")
+
+
 def _add(planned: dict, owners: dict, known: set, key: str, entry: dict, warn) -> None:
     ref = _ref(key, entry)
     try:
@@ -120,6 +128,7 @@ def _add(planned: dict, owners: dict, known: set, key: str, entry: dict, warn) -
              f"the first one was kept")
     elif ref not in known:
         planned[ref] = _story(key, ref, entry)
+        _check_dates(key, planned[ref]["metrics"], warn)
 
 
 def import_legacy(cfg: Config, warn: Optional[Callable[[str], None]] = None) -> list:

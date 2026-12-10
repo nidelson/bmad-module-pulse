@@ -238,6 +238,37 @@ def test_same_numbers_from_the_ledger_and_from_sprint_status(tmp_path):
     assert build_from_ledger(cfg.ledger) == build_dashboard_data(parse_sprint_status(text))
 
 
+PARTIAL = """
+pulse_metrics:
+  p-1:
+    category: backend
+    actual_hours: 3.7
+    estimated_hours: 2.265
+    end_ts: "2026-02-01T10:00:00"
+  p-2:
+    category: web
+    actual_hours: 2.0
+    estimated_hours: 2.5
+    bcp_at_start:
+      total: 8
+    estimated_hours_reference: 40.0
+    end_ts: "2026-02-02T10:00:00"
+  p-3:
+    category: web
+    actual_hours: 1.0
+    estimated_hours: 3.0
+    leverage_ratio: 3.0
+    end_ts: "yesterday"
+"""
+
+
+def test_partial_legacy_entries_move_no_number(tmp_path):
+    """Entries that never recorded their derived fields are not completed by the view."""
+    cfg = legacy_project(tmp_path, PARTIAL)
+    import_legacy(cfg)
+    assert build_from_ledger(cfg.ledger) == build_dashboard_data(parse_sprint_status(PARTIAL))
+
+
 def test_remaining_bcp_reaches_the_forecast_from_the_ledger(tmp_path):
     text = dated_fixture()
     cfg = legacy_project(tmp_path, text)

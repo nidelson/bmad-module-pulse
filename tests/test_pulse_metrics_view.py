@@ -3,17 +3,15 @@
 import sys
 from pathlib import Path
 
-import pytest
-
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/bmad-pulse-dashboard/scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-from pulse_ledger import LedgerError  # noqa: E402
-from pulse_metrics_view import actual_hours, as_pulse_metrics  # noqa: E402
+from pulse_metrics_view import actual_hours, as_pulse_metrics, read_date  # noqa: E402
 
 
-def story(key="1", status="accepted", sessions=(), metrics=None, spec="", id=None, **extra):
-    return {"identity": {"id": id or key, "spec_folder": spec, "key": key, "source": "bmad-loop"},
+def story(key="1", status="accepted", sessions=(), metrics=None, spec="", id=None,
+          identity_source="bmad-loop", **extra):
+    return {"identity": {"id": id or key, "spec_folder": spec, "key": key, "source": identity_source},
             "status": status, "metrics": dict(metrics or {}), "sessions": list(sessions), **extra}
 
 
@@ -110,9 +108,33 @@ def test_ties_keep_the_input_order():
     assert list(as_pulse_metrics([story(key=k, accepted_at=at) for k in "cab"])) == ["c", "a", "b"]
 
 
-def test_a_bad_date_names_the_story():
-    with pytest.raises(LedgerError, match="1.*not-a-date"):
-        as_pulse_metrics([story(accepted_at="not-a-date")])
+def test_an_unreadable_date_makes_the_story_undated_not_an_error():
+    keys = list(as_pulse_metrics([story(key="x", metrics={"end_ts": "yesterday"}),
+                                  story(key="a", accepted_at="2026-01-01T00:00:00"),
+                                  story(key="open", status="open")]))
+    assert keys == ["a", "x", "open"]
+
+
+def test_read_date_is_none_for_text_that_is_not_a_date():
+    assert read_date("yesterday") is None and read_date(None) is None
+    assert read_date("2026-01-01T00:00:00Z").utcoffset().total_seconds() == 0
+
+
+def legacy(**metrics):
+    return story(key="k", metrics=metrics, identity_source="legacy")
+
+
+def test_a_legacy_story_with_recorded_hours_is_returned_as_recorded():
+    e = as_pulse_metrics([legacy(actual_hours=2.0, estimated_hours=3.0, category="web",
+                                 bcp_at_start={"total": 5}, estimated_hours_reference=9.0)])["k"]
+    assert e == {"actual_hours": 2.0, "estimated_hours": 3.0, "category": "web",
+                 "bcp_at_start": {"total": 5}, "estimated_hours_reference": 9.0}
+
+
+def test_a_legacy_story_closed_later_by_sessions_is_derived():
+    s = story(key="k", sessions=[down(1.0)], metrics={"estimated_hours": 2.0},
+              identity_source="legacy")
+    assert as_pulse_metrics([s])["k"]["leverage_ratio"] == 2.0
 
 
 def test_a_shared_key_never_loses_a_story():

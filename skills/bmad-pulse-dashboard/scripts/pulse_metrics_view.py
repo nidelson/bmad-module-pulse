@@ -19,9 +19,9 @@ from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from pulse_ledger import LedgerError, StoryRef  # noqa: E402
+from pulse_ledger import StoryRef  # noqa: E402
 
-__all__ = ["actual_hours", "as_pulse_metrics", "story_names"]
+__all__ = ["actual_hours", "as_pulse_metrics", "read_date", "story_names"]
 
 
 def _num(value) -> Optional[float]:
@@ -88,6 +88,8 @@ def _times(story: dict) -> dict:
 
 def _entry(story: dict) -> dict:
     metrics = dict(story.get("metrics") or {})
+    if story["identity"].get("source") == "legacy" and metrics.get("actual_hours") is not None:
+        return metrics  # an old entry is what it recorded; completing it would move published numbers
     hours = actual_hours(story)
     derived = {"actual_hours": hours, **_times(story), **_from_sessions(story)}
     if _num(hours) is not None:
@@ -96,8 +98,10 @@ def _entry(story: dict) -> dict:
         k: v for k, v in metrics.items() if v is not None}}
 
 
-def _moment(value, key: str) -> datetime.datetime:
-    """A recorded time as an aware datetime; a time without a zone is local."""
+def read_date(value) -> Optional[datetime.datetime]:
+    """A recorded time as an aware datetime (no zone means local); None when it is not a date."""
+    if value is None:
+        return None
     if isinstance(value, datetime.datetime):
         moment = value
     elif isinstance(value, datetime.date):
@@ -106,14 +110,14 @@ def _moment(value, key: str) -> datetime.datetime:
         try:
             moment = datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
         except ValueError:
-            raise LedgerError(f"story {key!r}: {value!r} is not an ISO 8601 date; fix it in the ledger") from None
+            return None
     return moment if moment.tzinfo else moment.astimezone()
 
 
-def _date(story: dict, key: str) -> Optional[datetime.datetime]:
+def _date(story: dict) -> Optional[datetime.datetime]:
+    """The story's date; an unreadable one leaves the story undated."""
     metrics = story.get("metrics") or {}
-    value = story.get("accepted_at") or metrics.get("end_ts") or metrics.get("start_ts")
-    return None if value is None else _moment(value, key)
+    return read_date(story.get("accepted_at") or metrics.get("end_ts") or metrics.get("start_ts"))
 
 
 def story_names(stories: list) -> list:
@@ -139,7 +143,7 @@ def as_pulse_metrics(stories: list) -> dict:
     far = datetime.datetime.max.replace(tzinfo=datetime.timezone.utc)
 
     def order(i: int) -> tuple:
-        moment = _date(stories[i], names[i])
+        moment = _date(stories[i])
         return stories[i].get("status") != "accepted", moment is None, moment or far, i
 
     return {names[i]: _entry(stories[i]) for i in sorted(range(len(stories)), key=order)}
