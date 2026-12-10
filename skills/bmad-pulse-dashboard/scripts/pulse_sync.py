@@ -90,7 +90,8 @@ def _ref(state: _State, run, key: str):
 
 
 def _story(state: _State, ref: StoryRef) -> dict:
-    return state.stories.get((ref.spec_folder, ref.id)) or new_story(ref, ref.id, SOURCE)
+    key = ref.filename[: -len(".yaml")] if ref.spec_folder else ref.id
+    return state.stories.get((ref.spec_folder, ref.id)) or new_story(ref, key, SOURCE)
 
 
 def _stored(state: _State, ref) -> list:

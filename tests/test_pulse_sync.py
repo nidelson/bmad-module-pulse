@@ -213,7 +213,7 @@ def test_the_key_follows_the_epic_while_the_story_is_open(tmp_path):
     root, cfg = project(tmp_path, finished=False)
     (root / STORY).write_text("# no frontmatter yet\n", encoding="utf-8")
     report = sync(root, cfg)
-    assert the_story(cfg)["identity"]["key"] == "2"
+    assert the_story(cfg)["identity"]["key"] == "s--2"
     assert any("frontmatter" in w for w in report["warnings"])
     set_frontmatter(root)
     sync(root, cfg)
@@ -246,7 +246,7 @@ def test_a_story_done_without_sessions_is_still_accepted(tmp_path):
     root, cfg = project(tmp_path)
     make_run_dir(root, "r1", {"source": "stories", "spec_folder": "plans/s", "tasks": {}},
                  journal({"ts": 5, "kind": "story-done", "story_key": "2"}))
-    assert sync(root, cfg)["stories_accepted"] == ["2"]
+    assert sync(root, cfg)["stories_accepted"] == ["s--2"]
     assert the_story(cfg)["sessions"] == []
 
 
@@ -392,3 +392,12 @@ def test_a_damaged_yaml_bridge_is_reported_not_swallowed(tmp_path, capsys):
     (tmp_path / "_bmad" / "config.yaml").write_text("output_folder: [unclosed\n", encoding="utf-8")
     assert resolve(tmp_path).ledger == tmp_path / "_bmad-output" / "pulse"
     assert "config.yaml" in capsys.readouterr().err
+
+
+def test_stories_without_an_epic_are_keyed_by_spec_and_id(tmp_path):
+    root, cfg = project(tmp_path)
+    shutil.rmtree(root / ".bmad-loop")
+    (root / STORY).write_text("---\ncategory: backend\n---\n", encoding="utf-8")
+    for run_id, spec in (("r1", "plans/a"), ("r2", "plans/b")):
+        make_run_dir(root, run_id, state_for(root, False, spec=spec), run_body(True))
+    assert sync(root, cfg)["stories_accepted"] == ["a--2", "b--2"]
