@@ -15,7 +15,9 @@ The root comes from BMAD_LOOP_RUN_DIR (`<root>/.bmad-loop/runs/<id>`). The hook
 ignores BMAD_LOOP_REPO_ROOT, which is the worktree, and the worktree's cwd.
 
 Every problem goes to stderr and the hook exits 0: a missing measurement must
-not fail a build, and the next sync recovers it.
+not fail a build, and the next sync recovers it. The sync is cut off after
+SYNC_TIMEOUT_SEC; if `uv` itself is slow, the loop kills the hook at its
+`timeout_sec` and carries on without failing the run.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-SYNC_TIMEOUT_SEC = 80  # below `timeout_sec` in plugin.toml
+SYNC_TIMEOUT_SEC = 60  # well below `timeout_sec` in plugin.toml: `uv` start-up comes on top
 SKILL = "bmad-pulse-dashboard"
 
 

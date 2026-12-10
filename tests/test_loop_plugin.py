@@ -47,7 +47,7 @@ def manifest() -> dict:
 # ── the seam: post_commit — after review, before the worktree is destroyed ───
 
 
-def test_closing_hook_is_post_commit(manifest: dict):
+def test_the_hook_is_post_commit(manifest: dict):
     """`post_commit` is emitted from `_finalize` on the line right after the
     journal records `story-done` (`engine.py`), and it is reached only through
     `_review_and_commit` — so review has run and every field this plugin needs
@@ -72,14 +72,15 @@ def test_closing_hook_is_post_commit(manifest: dict):
 
 
 def test_the_plugin_never_binds_a_stage_that_precedes_review(manifest: dict):
-    """The bug this plugin exists to fix was a hook that closed the measurement
-    before review had run. `post_dev_phase` and `post_review_result` both fire
+    """The bug the first version of this plugin fixed was a hook that closed the
+    measurement before review had run; staging mid-flight readings would repeat it. `post_dev_phase` and
+    `post_review_result` both fire
     while the story can still take another review cycle — binding either would
-    reintroduce the 2.9x under-measurement with a different name."""
+    stage readings of a story that can still change."""
     for stage in ("post_dev_phase", "post_review_result", "pre_commit"):
         assert stage not in manifest["hooks"], (
-            f"{stage} can fire before the story is final — review_cycles and "
-            "actual_hours would be captured mid-flight"
+            f"{stage} can fire before the story is final — token readings "
+            "would be captured mid-flight"
         )
 
 
@@ -92,15 +93,15 @@ def test_the_plugin_never_binds_post_story(manifest: dict):
 def test_the_plugin_never_claims_pre_story(manifest: dict):
     """`pre_story` fires before everything, including the planning leg of a
     `spec_checkpoint` run. Anchoring track-start there would fold the human
-    approval wait — minutes, or a weekend — into `actual_hours`: the same bug
-    as the one this plugin fixes, at the other end."""
+    approval wait — minutes, or a weekend — into the measured hours: a
+    mis-measurement at the other end of the story."""
     assert "pre_story" not in manifest["hooks"]
     assert "pre_dev_phase" not in manifest["hooks"]
     assert "post_dev_phase" not in manifest["hooks"]
 
 
 def test_hook_does_not_block_the_run(manifest: dict):
-    """A missing measurement is a gap in the baseline; a failed build is a gap
+    """A missing reading is a gap in the stage that the next sync recovers; a failed build is a gap
     in the product. An observability hook never gets to cause the second."""
     h = manifest["hooks"]["post_commit"]
     assert h.get("blocking", False) is False
@@ -137,7 +138,8 @@ def test_manifest_parses_with_the_loops_own_loader(tmp_path: Path):
     dest = tmp_path / ".bmad-loop" / "plugins" / "pulse"
     dest.mkdir(parents=True)
     for f in PLUGIN_DIR.iterdir():
-        (dest / f.name).write_bytes(f.read_bytes())
+        if f.is_file():
+            (dest / f.name).write_bytes(f.read_bytes())
 
     found = loader.load_plugins(tmp_path)
     assert "pulse" in found, "the loop's loader did not discover the plugin"
@@ -161,10 +163,26 @@ def test_the_retired_script_is_gone_from_both_places():
         assert not (REPO_ROOT / "skills/bmad-pulse-setup" / folder / "track-done-from-journal.py").exists()
 
 
-def test_the_hook_outlasts_neither_its_timeout_nor_the_main_checkout(manifest: dict):
+def load_hook_module():
     spec = importlib.util.spec_from_file_location("sync_ledger", SCRIPT)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module
+
+
+def test_a_sync_that_outlasts_the_limit_is_reported_and_does_not_fail_the_run(tmp_path, monkeypatch, capsys):
+    root = installed_project(tmp_path)
+    stub = root / ".claude/skills/bmad-pulse-dashboard/scripts/pulse_sync.py"
+    stub.write_text("import time\ntime.sleep(30)\n")
+    module = load_hook_module()
+    monkeypatch.setattr(module, "SYNC_TIMEOUT_SEC", 1)
+    monkeypatch.setenv("BMAD_LOOP_RUN_DIR", str(root / ".bmad-loop/runs/r1"))
+    assert module.main() == 0
+    assert "took more than 1s" in capsys.readouterr().err
+
+
+def test_the_hook_outlasts_neither_its_timeout_nor_the_main_checkout(manifest: dict):
+    module = load_hook_module()
     assert module.SYNC_TIMEOUT_SEC < manifest["hooks"]["post_commit"]["timeout_sec"]
 
 

@@ -108,8 +108,9 @@ def test_the_template_does_not_close_the_measurement(path: Path):
     session which has not started. Measured on one real story: 1.05h
     recorded against a 3.05h span, `first_pass: true` on three review cycles.
 
-    Closing now belongs to the loop plugin at `post_story` — see
-    `assets/loop-plugin/` and `tests/test_loop_plugin.py`.
+    Under the loop nothing closes by hand any more: the dashboard syncs the
+    loop's runs into the ledger, and the plugin's `post_commit` hook only stages
+    token readings — see `assets/loop-plugin/` and `tests/test_loop_plugin.py`.
     """
     text = workflow(path).get("on_complete", "")
     assert "track-done" not in text, (
@@ -174,11 +175,11 @@ def test_only_the_bcp_variant_carries_scoring():
     never receives the instruction at all, not even as text that checks and
     skips.
 
-    Scoring stayed in the template while closing moved to the plugin, and the
+    Scoring stayed in the template while closing moved out of it, and the
     asymmetry is the point: scoring must happen BEFORE implementation, which is
     a moment only the workflow can see (end of step-02, spec at
     `ready-for-dev`). Closing must happen AFTER review, which only the
-    orchestrator can see. Each half sits where its moment is observable.
+    orchestrator's runs can show. Each half sits where its moment is observable.
     """
     assert "bmad-bcp-score" in steps_text(BCP)
     assert "bmad-bcp-score" not in all_text(PLAIN)

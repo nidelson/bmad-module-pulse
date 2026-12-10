@@ -212,26 +212,50 @@ def is_stage(root: Path, ledger: Path) -> bool:
     return Path(ledger).resolve() == stage_dir(root).resolve()
 
 
+def _stage_files(stage: Path) -> list:
+    return sorted((stage / STORIES_DIR).glob("*.yaml")) + [stage / UNASSIGNED_FILE]
+
+
+def _read_stage_file(path: Path) -> list:
+    """The sessions of one stage file; raises LedgerError, OSError or UnicodeDecodeError."""
+    if path.name == UNASSIGNED_FILE:
+        return load_unassigned(path.parent)
+    return _read_story(path)["sessions"]
+
+
 def load_stage(root: Path) -> tuple:
     """Sessions the loop hook staged, by (run, task), and one warning per damaged file.
 
     The stage is a disposable cache: a file that cannot be read is skipped, never fatal.
     """
-    stage, found, warnings = stage_dir(root), {}, []
-    paths = sorted((stage / STORIES_DIR).glob("*.yaml")) + [stage / UNASSIGNED_FILE]
-    for path in paths:
+    found, warnings = {}, []
+    for path in _stage_files(stage_dir(root)):
+        if not path.exists():
+            continue
         try:
-            if not path.exists():
-                continue
-            data = _read_story(path) if path.name != UNASSIGNED_FILE else {"sessions": load_unassigned(stage)}
+            sessions = _read_stage_file(path)
         except (LedgerError, OSError, UnicodeDecodeError) as exc:
             warnings.append(f"staging cache ignored for {path}: {exc}")
             continue
-        for session in data["sessions"]:
+        for session in sessions:
             key = (session.get("run"), session.get("task")) if isinstance(session, dict) else None
             if key and all(isinstance(part, str) for part in key):
                 found[key] = _better_tokens(found[key], session) if key in found else session
     return found, warnings
+
+
+def heal_stage(root: Path) -> list:
+    """Delete the damaged files of the stage, one warning each. Only ever the stage."""
+    warnings = []
+    for path in _stage_files(stage_dir(root)):
+        if not path.exists():
+            continue
+        try:
+            _read_stage_file(path)
+        except (LedgerError, OSError, UnicodeDecodeError) as exc:
+            path.unlink()
+            warnings.append(f"staging cache: deleted damaged {path}: {exc}")
+    return warnings
 
 
 def with_staged_tokens(entry: dict, staged: dict) -> dict:

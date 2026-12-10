@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from pulse_config import Config, resolve  # noqa: E402
 from pulse_ledger import (  # noqa: E402
-    LedgerError, StoryRef, is_stage, load_all, load_stage, load_unassigned,
+    LedgerError, StoryRef, heal_stage, is_stage, load_all, load_stage, load_unassigned,
     merge_sessions, new_story, relative_spec, save_story, save_unassigned, with_staged_tokens,
 )
 from pulse_legacy import add_baseline_samples, import_legacy  # noqa: E402
@@ -189,6 +189,8 @@ def sync(project_root: Path, cfg: Config, recalibrate: bool = True) -> dict:
     notes: list = []
     into_stage = is_stage(root, cfg.ledger)
     imported = [] if into_stage else import_legacy(cfg, notes.append)
+    if into_stage:
+        notes += heal_stage(root)
     state = _load(root, cfg)
     if not into_stage:
         state.staged, stage_notes = load_stage(root)

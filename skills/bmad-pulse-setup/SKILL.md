@@ -345,7 +345,8 @@ allowlist:
 
 ```bash
 mkdir -p "{project-root}/.bmad-loop/plugins/pulse"
-cp ./assets/loop-plugin/* "{project-root}/.bmad-loop/plugins/pulse/"
+cp ./assets/loop-plugin/plugin.toml ./assets/loop-plugin/sync-ledger.py \
+   "{project-root}/.bmad-loop/plugins/pulse/"
 rm -f "{project-root}/.bmad-loop/plugins/pulse/track-done-from-journal.py"
 ```
 
@@ -374,8 +375,8 @@ checkout would break the next run. `.bmad-loop/cache/` is git-ignored by
 `bmad-loop init`.
 
 **The hook is deterministic — no agent session.** It costs no tokens, needs no
-auth, never fails the run (every problem goes to stderr, exit 0) and stops its
-own sync before the loop's timeout.
+auth and never fails the run: every problem goes to stderr with exit 0, and a
+slow sync is cut off after 60 seconds.
 
 **Tell the user: the ledger is versioned.** The real ledger,
 `{output_folder}/pulse/`, is written by the dashboard (and by `track-done`). Ask

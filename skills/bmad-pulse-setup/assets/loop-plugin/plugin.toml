@@ -47,7 +47,8 @@ description = "Stages the loop's token readings for the PULSE ledger after each 
 # needs no auth, and cannot invent a value. `uv` provides the PyYAML the sync
 # needs (PEP 723 header in the script).
 cmd = "uv run --no-cache {scripts}/sync-ledger.py"
-# The script stops its own sync at 80s; the loop's limit stays above it.
+# The script cuts its own sync off at 60s. `uv` start-up comes on top; past this
+# limit the loop kills the hook and the run carries on.
 timeout_sec = 90
 
 # Non-blocking on purpose. A missing reading is a gap in the stage that the next

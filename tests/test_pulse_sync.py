@@ -507,3 +507,25 @@ def test_the_stage_does_not_import_the_legacy_section(tmp_path):
     root, cfg = project(tmp_path, legacy_done="4-1-old")
     stage = stage_sync(root, cfg)
     assert not (stage / "stories").exists() or all("old" not in p.name for p in (stage / "stories").iterdir())
+
+
+def test_a_damaged_file_in_the_stage_is_deleted_with_a_warning_when_syncing_into_it(tmp_path):
+    root, cfg = project(tmp_path)
+    stage = stage_sync(root, cfg)
+    corrupt(stage / "stories" / "s--2.yaml")
+    (stage / "unassigned.yaml").write_text("sessions: oops\n", encoding="utf-8")
+    report = sync(root, cfg._replace(ledger=stage), recalibrate=False)
+    assert sorted(w.rsplit("/", 1)[-1].split(":")[0].split(" ")[-1] for w in report["warnings"]
+                  if "deleted" in w) == ["s--2.yaml", "unassigned.yaml"]
+    assert yaml.safe_load((stage / "stories/s--2.yaml").read_text(encoding="utf-8"))["sessions"]
+    assert not (stage / "unassigned.yaml").exists() or load_unassigned(stage) == []
+
+
+def test_a_damaged_file_in_the_real_ledger_still_stops_the_sync_and_survives(tmp_path):
+    root, cfg = project(tmp_path)
+    sync(root, cfg)
+    path = cfg.ledger / "stories" / "s--2.yaml"
+    corrupt(path)
+    with pytest.raises(LedgerError):
+        sync(root, cfg)
+    assert path.read_text(encoding="utf-8") == "identity: [unclosed\n"
