@@ -60,15 +60,14 @@ writes `bcp.*`, `estimated_hours`, and `estimated_hours_reference`.
 | `estimated_hours_basis`     | `bmad-bcp-score` (audit); the dashboard **reads it read-only** to label the regime — never writes it, never derives hours from it |
 | `estimated_hours_reference` | `bmad-bcp-score` (frozen leverage anchor); tracking **reads it read-only** to compute `leverage_vs_reference` |
 | `bcp.*` (story frontmatter) | `bmad-bcp-score` exclusively — tracking reads, never writes   |
-| `bcp-baseline.yaml`         | `bmad-bcp-recalibrate` / `bmad-bcp-backfill-baseline` exclusively — tracking never reads or writes it |
-| `pulse_metrics.*`           | the `bmad-pulse-*` tracking skills exclusively                |
-| `actual_hours`              | `bmad-pulse-track-done`                                       |
+| `bcp-baseline.yaml`         | `recalibrate.py` exclusively, called by `bmad-bcp-recalibrate`, by `bmad-bcp-backfill-baseline` and by the ledger script when a story is closed — the tracking skills never read or write it |
+| `metrics` (ledger story)    | the `bmad-pulse-*` tracking skills and the dashboard sync, in `{output_folder}/pulse/stories/` |
+| `actual_hours`              | `bmad-pulse-track-done`; for loop stories, the dashboard sync (session time) |
 
-The one place the two halves meet is **ordering**, and it is enforced by a file
-rather than negotiated: when scoring is enabled, setup writes an `on_complete`
-sequence whose STEP 1 is `bmad-pulse-track-done` and whose STEP 2 is
-`bmad-bcp-recalibrate`, reading the `actual_hours` STEP 1 just recorded. Nothing
-recalibrates before the real hours exist.
+The one place the two halves meet is **closing a story**, and a script owns it
+rather than an instruction: when `track-done` closes a story, or the dashboard
+sync accepts one the loop finished, `pulse_sync.py` gives the story's real hours
+to `recalibrate.py`. Nothing recalibrates before the real hours exist.
 
 ## Frontmatter contract (read-only for tracking)
 
@@ -143,16 +142,16 @@ fallback so an upgrading project does not silently revert to defaults, but
 When a valid `bcp:` block is present, `bmad-pulse-track-start` snapshots it:
 
 ```yaml
-pulse_metrics:
-  "5.7":
-    start_ts: "..."
-    estimated_hours: 86.7
-    estimation_basis: bcp
-    estimated_hours_reference: 105.0   # frozen leverage anchor (#65) — only when present
-    bcp_at_start:
-      total: 21
-      rule_version: "1.0"
-      scored_by: bruno
+# {output_folder}/pulse/stories/<spec>--5.7.yaml
+metrics:
+  start_ts: "..."
+  estimated_hours: 86.7
+  estimation_basis: bcp
+  estimated_hours_reference: 105.0   # frozen leverage anchor (#65) — only when present
+  bcp_at_start:
+    total: 21
+    rule_version: "1.0"
+    scored_by: bruno
 ```
 
 ## Track-done extension
@@ -161,19 +160,19 @@ When a BCP total is available (`bcp_at_start.total`, or story `bcp.total` as
 fallback), `bmad-pulse-track-done` records:
 
 ```yaml
-pulse_metrics:
-  "5.7":
-    # ... existing fields ...
-    leverage_vs_reference: 6.9      # estimated_hours_reference / actual_hours (#65)
-    bcp_recorded:
-      total: 21
-      h_per_bcp_actual: 5.0        # actual_hours / bcp.total
-      h_per_bcp_estimated: 5.0     # estimated_hours / bcp.total
-      drift_pct: 0.0
+# {output_folder}/pulse/stories/<spec>--5.7.yaml
+metrics:
+  # ... existing fields ...
+  leverage_vs_reference: 6.9      # estimated_hours_reference / actual_hours (#65)
+  bcp_recorded:
+    total: 21
+    h_per_bcp_actual: 5.0        # actual_hours / bcp.total
+    h_per_bcp_estimated: 5.0     # estimated_hours / bcp.total
+    drift_pct: 0.0
 ```
 
-Track-done does **not** update the baseline. That is `bmad-bcp-recalibrate`,
-running after it in the `on_complete` sequence.
+Track-done does **not** touch the baseline file. The script that records the
+close adds the story's sample, through `recalibrate.py`.
 
 ## Stable leverage vs the frozen reference
 

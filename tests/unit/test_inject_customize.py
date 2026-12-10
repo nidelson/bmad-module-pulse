@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 SCRIPT = Path(__file__).parents[2] / "skills/bmad-pulse-setup/scripts/inject_customize.py"
@@ -22,7 +23,16 @@ def run(consumer: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-# --- BCP variant: the recalibrate step is opt-in, and ordered ---------------
+def assert_the_close_feeds_the_baseline(toml: Path) -> None:
+    """STEP 1 closes the story; STEP 2 says that fed the baseline, and reads nothing."""
+    text = tomllib.loads(toml.read_text(encoding="utf-8"))["workflow"]["on_complete"]
+    first, _, second = text.partition("STEP 2")
+    assert "STEP 1" in first and "bmad-pulse-track-done" in first
+    assert "baseline" in second and "Nothing to run" in second
+    assert "sprint-status" not in text and "--actual-hours" not in text
+
+
+# --- BCP variant: the baseline step is opt-in, and ordered -------------------
 
 
 def test_without_with_bcp_no_recalibrate_step(bmad_build_consumer: Path):
@@ -55,22 +65,18 @@ def test_variant_shares_the_destination(bmad_build_consumer: Path):
     assert not (custom / "bmad-build.bcp.toml").exists()
 
 
-def test_recalibrate_comes_after_track_done(bmad_build_consumer: Path):
-    """The whole point of authoring one sequence.
-
-    Recalibrate reads `actual_hours`, which only exists after track-done has
-    finished its interactive prompts. Previously this ordering was a sentence
-    inside a string appended by a second module; now it is the file itself.
+def test_the_baseline_step_follows_track_done(bmad_build_consumer: Path):
+    """The hours live in the ledger, not in sprint-status, and the script that
+    closes the story feeds the baseline. An instruction that still looked for
+    `actual_hours` in the old file skipped in silence on every story.
     """
     run(bmad_build_consumer, "--skill", "bmad-build", "--with-bcp")
-    body = (bmad_build_consumer / "_bmad/custom/bmad-build.toml").read_text(encoding="utf-8")
-    assert body.index("bmad-pulse-track-done") < body.index("bmad-bcp-recalibrate")
-    assert "STEP 1" in body and "STEP 2" in body
+    assert_the_close_feeds_the_baseline(bmad_build_consumer / "_bmad/custom/bmad-build.toml")
 
 
 def test_with_bcp_rejects_a_skill_without_a_variant(bmad_64_consumer: Path):
     """bmad-dev-story carries track-start, which BCP does not extend. Silently
-    falling back to the plain template would drop the recalibrate step and
+    falling back to the plain template would drop the BCP half and
     report success."""
     result = run(bmad_64_consumer, "--skill", "bmad-dev-story", "--with-bcp")
     assert result.returncode != 0
@@ -80,8 +86,7 @@ def test_with_bcp_rejects_a_skill_without_a_variant(bmad_64_consumer: Path):
 def test_code_review_variant_also_available(bmad_64_consumer: Path):
     result = run(bmad_64_consumer, "--skill", "bmad-code-review", "--with-bcp")
     assert result.returncode == 0, result.stderr
-    body = (bmad_64_consumer / "_bmad/custom/bmad-code-review.toml").read_text(encoding="utf-8")
-    assert body.index("bmad-pulse-track-done") < body.index("bmad-bcp-recalibrate")
+    assert_the_close_feeds_the_baseline(bmad_64_consumer / "_bmad/custom/bmad-code-review.toml")
 
 
 def test_emits_build_override_on_unified_architecture(bmad_build_consumer: Path):

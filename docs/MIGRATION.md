@@ -5,6 +5,44 @@ skip to the version you are migrating from.
 
 ---
 
+## Measurement ledger — metrics move out of `sprint-status.yaml` (issue #129)
+
+**Who this affects:** every install. The numbers do not change; where they live does.
+
+**What moves where.**
+
+| What | Before | After |
+| --- | --- | --- |
+| Per-story metrics | `pulse_metrics:` in `sprint-status.yaml` | one YAML file per story in `{output_folder}/pulse/stories/`, versioned in git |
+| Loop plugin hook | `track-done-from-journal.py` closed the story | `sync-ledger.py` stages token readings in `.bmad-loop/cache/pulse` (git-ignored) |
+| Storage choice | `pulse_data_strategy` (no code ever implemented it) | removed |
+
+**What you must do.**
+
+1. Re-run `/bmad-pulse-setup`. It copies the new loop plugin (version 2.0.0), removes
+   the retired `track-done-from-journal.py` and drops the `pulse_data_strategy` question.
+2. Run `/bmad-pulse-dashboard`. It syncs first and imports the old
+   `pulse_metrics:` section once. That section stays untouched in
+   `sprint-status.yaml`.
+3. Commit what the dashboard run changed (the ledger in `{output_folder}/pulse/`,
+   the BCP baseline, the dashboard file if versioned), and do it **before launching
+   the loop**: `bmad-loop` refuses to start on a tree that is not clean.
+4. If a CI workflow regenerates the dashboard, change its path filter from
+   `**/sprint-status.yaml` to `**/pulse/stories/**`.
+
+**What you may notice.**
+
+- Trend arrows can differ. Stories are now ordered by date, not by their position
+  in the file. The numbers behind the arrows are the same.
+- Stories run by the loop are measured without `track-start` or `track-done`: the
+  dashboard reads the loop's runs.
+- The first sync may change the BCP baseline. Stories the loop finished and nobody
+  had closed are measured then, and each one adds its sample.
+- Hours for loop stories are now session time, with the wait between sessions
+  excluded. They are not comparable one to one with old wall-clock hours.
+
+---
+
 ## Unreleased — the agent is Max: name, gender and icon (`💓` → `📐`)
 
 **Who this affects:** every install. **No action required**, and — unlike v0.9 —

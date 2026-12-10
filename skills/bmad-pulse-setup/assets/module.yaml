@@ -125,17 +125,6 @@ pulse_leverage_warning_threshold:
   prompt: Below which ratio should an insufficient leverage alert be issued?
   default: '1.2'
   result: '{value}'
-pulse_data_strategy:
-  prompt: How should PULSE store metrics data?
-  default: embedded
-  result: '{value}'
-  single-select:
-    - value: embedded
-      label: Embedded in sprint-status.yaml (Recommended — zero dependencies)
-    - value: dedicated
-      label: Dedicated pulse-data.yaml file per sprint
-    - value: central
-      label: Central cumulative pulse-history.yaml file
 pulse_sprint_status_filename:
   prompt: Sprint status filename?
   default: sprint-status.yaml

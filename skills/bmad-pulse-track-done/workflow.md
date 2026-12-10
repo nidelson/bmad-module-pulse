@@ -8,7 +8,7 @@ config_section: 'pulse'
 
 # Workflow Track Done
 
-**Goal:** Record the completion timestamp, calculate AI Leverage Ratio, and display the Efficiency Pulse for the story.
+**Goal:** Record the completion timestamp in the measurement ledger, calculate AI Leverage Ratio, and display the Efficiency Pulse for the story.
 
 **Your Role:** You are Max, closing the measurement cycle and reporting the result with its band.
 
@@ -87,8 +87,19 @@ The keys this workflow uses:
 
 ### Paths
 
-- `sprint_status_file` = `{pulse_data_folder}/{pulse_sprint_status_filename}`
+- `sprint_status_file` = `{pulse_data_folder}/{pulse_sprint_status_filename}` (read only for story status)
 - `efficiency_artifacts` = `{pulse_dashboard_folder}`
+
+### Ledger access
+
+Metrics live in the measurement ledger, not in `{sprint_status_file}`. Never read or write a `pulse_metrics:` section by hand.
+
+The commands below use `uv run` because the script needs PyYAML, which its header declares. If `uv` is not available, run the same command with `python3` instead of `uv run`.
+
+- **Read:** `uv run {skill-root}/../bmad-pulse-dashboard/scripts/pulse_sync.py get --project-root {project-root} --story {story_id}` prints the story's entry as JSON (`null` when there is none). Without `--story` it prints every entry, keyed by story. "The story's entry" below is what `get --story` prints, and `pulse_metrics[story].x` names its field `x`.
+- **Write:** `uv run {skill-root}/../bmad-pulse-dashboard/scripts/pulse_sync.py set --project-root {project-root} --story {story_id} --fields '<JSON object>'` (add `--accept` to mark the story accepted). The fields merge over what the story already records; a `null` value removes a field. Add `--replace` only when the user confirmed overwriting a previous run: it discards the stored metrics, reopens the story and drops its accepted time, keeping the story's identity and sessions. Add `--spec-folder {spec_folder}` when the story comes from a spec folder. The script prints the resulting entry.
+- **Quoting:** put the JSON in single quotes, as in `--fields '{"review_cycles": 1}'`. For text that contains an apostrophe, write it as `\u0027` inside the JSON.
+- If the script prints `skipped: loop session`, stop without writing anything: the sync records this story. Also stop the workflow's later steps for this story (the metrics card, post-metric hooks, the trends, the dashboard and `on_complete`).
 
 ---
 
@@ -97,13 +108,13 @@ The keys this workflow uses:
 ### Step 1: Identify Story
 
 1. If arguments were passed (e.g. `15.3`), use them as the story ID
-2. If not, read `{sprint_status_file}` and identify stories in the `pulse_metrics:` section that have `start_ts` but NOT `end_ts`
+2. If not, run `get` (without `--story`) and identify the entries that have `start_ts` but NOT `end_ts`
 3. If no eligible story found, inform and exit
 
 ### Step 2: Record Completion
 
-1. Locate the story ID entry in the `pulse_metrics:` section of file `{sprint_status_file}`
-2. Add the `end_ts` field with the current ISO 8601 timestamp
+1. Run `get --story {story_id}` to find the story's entry. If there is no entry, or an entry without `start_ts`, warn, suggest running track-start or track-backfill, and stop: write nothing.
+2. Record the `end_ts` field with the current ISO 8601 timestamp: run `set --fields '{"end_ts": "<current ISO 8601 timestamp>"}'` now, before the questions below, without `--accept`: the story is not accepted until its metrics are complete.
 3. Ask the user: "How many review cycles were needed?" → `review_cycles`
 4. Ask (optional): "Effective AI working time? (leave empty to use wall-clock)" → `effective_hours`
 5. Ask about halts >2min (skip if `effective_hours` was provided — wall-clock is being overridden):
@@ -189,10 +200,9 @@ first_pass = review_cycles == 1
 - If `halts` is a structured list, each entry with `duration_min` and `pre_approved_batch != true` contributes to `halt_minutes`.
 - If `halts` is a list of plain strings (legacy free-form shape, see Shape C below), no subtraction — duration data lives only in YAML comments and is not machine-readable. Emit a warning suggesting migration to Shape B.
 - Floor `actual_hours` at 0.01h to avoid divide-by-zero in `leverage_ratio`.
-- Document the subtraction inline with a YAML comment on `actual_hours` so the math is traceable, e.g.:
-  ```yaml
-  actual_hours: 0.65  # 46min wall-clock - 7min approval_wait_admin_merge_decision
-  ```
+- Document the subtraction in the card (the ledger holds JSON, which has no comments) so the math is traceable, e.g.: `actual_hours 0.65 = 46min wall-clock - 7min approval_wait_admin_merge_decision`
+
+Collect the fields below into one JSON object and record them with a single `set` call (`--fields`) at the end of this step; the derived fields are computed and passed as shown. Pass `end_ts` again in this call and add `--accept`: this is the only call that accepts the story (its accepted time is that `end_ts`). The later `process_health` call has no `--accept`.
 
 1. Add the `review_cycles` field with the value provided by the user
 2. Add the `actual_hours` field with the calculated value (with traceability comment when halts were subtracted)
@@ -203,12 +213,12 @@ first_pass = review_cycles == 1
 **Stable leverage vs frozen reference (issue #65 — only when available):**
 
 Resolve `estimated_hours_reference` as `pulse_metrics[story].estimated_hours_reference`
-(snapshotted by track-start). If that snapshot is absent, re-read the story frontmatter
+(snapshotted by track-start; it is the story's entry from `get --story`). If that snapshot is absent, re-read the story frontmatter
 `estimated_hours_reference` (read-only) as a fallback. If neither yields a positive
 number, **omit** this block entirely — behave exactly as today (vs-PLAN leverage only).
 
 When a positive `estimated_hours_reference` is available, add a `leverage_vs_reference`
-field to the story entry in `pulse_metrics`:
+field to the same `--fields` object:
 
 ```text
 leverage_vs_reference = round(estimated_hours_reference / actual_hours, 1)
@@ -243,8 +253,8 @@ When the two totals differ, keep `bcp_at_start.total` as evidence of the rescore
 (the dashboard labels such a story **rescored**) — the divergence is worth
 recording, it just must not be the denominator.
 
-When `bcp_total` is a positive number, add a `bcp_recorded` field to the story
-entry in `pulse_metrics`:
+When `bcp_total` is a positive number, add a `bcp_recorded` field to the same
+`--fields` object:
 
 ```text
 h_per_bcp_actual    = round(actual_hours    / bcp_total, 2)
@@ -253,22 +263,15 @@ drift_pct           = round((h_per_bcp_actual - h_per_bcp_estimated)
                             / h_per_bcp_estimated * 100, 1)   # 0.0 if estimated == 0
 ```
 
-```yaml
-pulse_metrics:
-  "5.7":
-    # ... existing fields ...
-    bcp_recorded:
-      total: 21
-      h_per_bcp_actual: 5.0
-      h_per_bcp_estimated: 5.0
-      drift_pct: 0.0
+```json
+{"bcp_recorded": {"total": 21, "h_per_bcp_actual": 5.0, "h_per_bcp_estimated": 5.0, "drift_pct": 0.0}}
 ```
 
-This skill does **not** update any BCP baseline. Baseline maturation belongs to the
-sibling `bmad-bcp-recalibrate` skill, which runs **after** this one — when scoring is
-enabled, setup installs an `on_complete` sequence whose STEP 2 invokes it with the
-`actual_hours` STEP 1 just recorded. This step only records read-derived telemetry
-inside the `pulse_metrics:` section.
+This skill does **not** edit any BCP baseline file. When the story goes from open
+to accepted, the `set --accept` call adds the story's sample to the BCP baseline.
+If it prints a `warning: baseline` line, show it to the user: the story is
+recorded all the same. This step only records read-derived telemetry
+in the ledger, through `set`. Run it now with the fields collected in this step.
 
 ### Step 4: Generate Efficiency Pulse + Process Health
 
@@ -340,7 +343,7 @@ The verification level is determined by `pulse_process_health_checks`:
    - If `pulse_coaching_mode` is `metrics-only`: display data only, no suggestions
 
 5. **Persistence:**
-   - Add the `process_health` field to the story entry in `pulse_metrics`.
+   - Record the `process_health` field with a `set` call (`--fields '{"process_health": {...}}'`). The shapes below are shown as YAML for readability; pass them as JSON.
    - `halts` accepts two shapes (writers should prefer the structured list whenever halts were observed; the integer form remains valid for "no halts captured"):
 
    **Shape A — no halts captured (legacy / shorthand):**
@@ -385,7 +388,7 @@ The verification level is determined by `pulse_process_health_checks`:
 
 ### Step 5: Compare with History
 
-1. Read all `leverage_ratio` fields in the `pulse_metrics:` section of file `{sprint_status_file}`
+1. Run `get` (without `--story`) and read all `leverage_ratio` fields
 2. Calculate the historical average
 3. If this story is above the average: "↑ Above average ({avg}x)"
 4. If this story is the new record: "🏆 New record!"
@@ -418,13 +421,13 @@ Display as an additional section in the card (respecting `pulse_verbosity`):
 
 ## BEHAVIOR RESTRICTIONS
 
-- DO NOT modify anything outside the `pulse_metrics:` section of file `{sprint_status_file}`
-- DO NOT write to the story frontmatter or to any BCP baseline file (`bcp-baseline.yaml`) — `bcp.*` is read-only input owned by `bmad-bcp-score`; baseline recalibration belongs to `bmad-bcp-recalibrate`, which runs after this skill, never inside it
-- Data is isolated in the `pulse_metrics:` section — zero risk of conflict
+- DO NOT write metrics by hand: only through `pulse_sync.py set`
+- DO NOT write to the story frontmatter or to any BCP baseline file (`bcp-baseline.yaml`) — `bcp.*` is read-only input owned by `bmad-bcp-score`; the script behind `set --accept` updates the baseline
+- Data is isolated in the ledger — zero risk of conflict
 - Communicate in the language configured in `communication_language`
 - Respect `pulse_verbosity` for level of detail (concise / standard / verbose)
 - Respect `pulse_coaching_mode` (yes = suggest improvements, metrics-only = data only)
-- If no entry exists for the story ID in `pulse_metrics:`, warn and suggest running track-start first
+- If `get --story` finds no entry for the story ID, warn and suggest running track-start first
 
 ---
 

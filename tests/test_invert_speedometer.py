@@ -210,7 +210,7 @@ def test_estimate_error_pct_computed_in_both_recorders():
 
 
 def test_estimate_error_pct_persisted_in_both_recorders():
-    """The per-story predictability signal must be PERSISTED to pulse_metrics,
+    """The per-story predictability signal must be PERSISTED to the ledger,
     not only shown in the card — so previsibilidade is visible per-story (next
     to leverage_ratio, which mis-signals it), not only as the dashboard median.
     leverage_ratio (vs PLAN) is a 1.0-centered ratio; estimate_error_pct is the
@@ -218,9 +218,9 @@ def test_estimate_error_pct_persisted_in_both_recorders():
     done = TRACK_DONE.read_text()
     backfill = TRACK_BACKFILL.read_text()
     assert "Add the `estimate_error_pct` field" in done, (
-        "track-done must persist estimate_error_pct in its pulse_metrics write list"
+        "track-done must persist estimate_error_pct in its ledger write list"
     )
-    assert "estimate_error_pct:" in backfill, (
+    assert '"estimate_error_pct":' in backfill, (
         "track-backfill's written entry must include estimate_error_pct"
     )
 

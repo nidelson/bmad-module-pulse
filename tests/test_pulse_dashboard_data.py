@@ -11,15 +11,21 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
+
+from .pulse_helpers import write_legacy
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/bmad-pulse-dashboard/scripts"
 sys.path.insert(0, str(SCRIPTS))
 
+from pulse_config import resolve  # noqa: E402
 from pulse_dashboard_data import (  # noqa: E402
     build_dashboard_data,
+    build_from_ledger,
     parse_sprint_status,
     render_summary,
 )
+from pulse_legacy import import_legacy  # noqa: E402
 
 FIXTURE = """
 pulse_metrics:
@@ -206,3 +212,124 @@ class TestCLI:
     def test_cli_output_is_reproducible(self, tmp_path):
         """Two runs, byte-identical stdout."""
         assert self._run(tmp_path, "--json").stdout == self._run(tmp_path, "--json").stdout
+
+
+def dated_fixture():
+    """FIXTURE with increasing end_ts, so the ledger's date order is the file order."""
+    parsed = yaml.safe_load(FIXTURE)
+    for i, entry in enumerate(parsed["pulse_metrics"].values(), 1):
+        entry["end_ts"] = f"2026-01-0{i}T10:00:00"
+    return yaml.safe_dump(parsed, sort_keys=False)
+
+
+def legacy_project(tmp_path, text):
+    root = tmp_path / "proj"
+    root.mkdir()
+    cfg = resolve(root)
+    write_legacy(cfg, None, raw=text)
+    return cfg
+
+
+def test_same_numbers_from_the_ledger_and_from_sprint_status(tmp_path):
+    """The migration must not move a published number."""
+    text = dated_fixture()
+    cfg = legacy_project(tmp_path, text)
+    assert len(import_legacy(cfg)) == 3
+    assert build_from_ledger(cfg.ledger) == build_dashboard_data(parse_sprint_status(text))
+
+
+PARTIAL = """
+pulse_metrics:
+  p-1:
+    category: backend
+    actual_hours: 3.7
+    estimated_hours: 2.265
+    end_ts: "2026-02-01T10:00:00"
+  p-2:
+    category: web
+    actual_hours: 2.0
+    estimated_hours: 2.5
+    bcp_at_start:
+      total: 8
+    estimated_hours_reference: 40.0
+    end_ts: "2026-02-02T10:00:00"
+  p-3:
+    category: web
+    actual_hours: 1.0
+    estimated_hours: 3.0
+    leverage_ratio: 3.0
+    end_ts: "yesterday"
+"""
+
+
+def test_partial_legacy_entries_move_no_number(tmp_path):
+    """Entries that never recorded their derived fields are not completed by the view."""
+    cfg = legacy_project(tmp_path, PARTIAL)
+    import_legacy(cfg)
+    assert build_from_ledger(cfg.ledger) == build_dashboard_data(parse_sprint_status(PARTIAL))
+
+
+def test_remaining_bcp_reaches_the_forecast_from_the_ledger(tmp_path):
+    text = dated_fixture()
+    cfg = legacy_project(tmp_path, text)
+    import_legacy(cfg)
+    assert build_from_ledger(cfg.ledger, {"backend": 100}) == build_dashboard_data(
+        parse_sprint_status(text), {"backend": 100})
+
+
+def test_an_absent_or_empty_ledger_is_zero_stories(tmp_path):
+    assert build_from_ledger(tmp_path / "nope")["stories_measured"] == 0
+    (tmp_path / "pulse" / "stories").mkdir(parents=True)
+    assert build_from_ledger(tmp_path / "pulse")["stories_measured"] == 0
+
+
+class TestLedgerCLI:
+    def _run(self, *args):
+        return subprocess.run([sys.executable, str(SCRIPTS / "pulse_dashboard_data.py"), *args],
+                              capture_output=True, text=True)
+
+    def test_ledger_flag_prints_the_same_summary(self, tmp_path):
+        text = dated_fixture()
+        cfg = legacy_project(tmp_path, text)
+        import_legacy(cfg)
+        r = self._run("--ledger", str(cfg.ledger), "--json")
+        assert r.returncode == 0 and json.loads(r.stdout)["stories_measured"] == 3
+
+    def test_an_absent_ledger_is_not_an_error(self, tmp_path):
+        r = self._run("--ledger", str(tmp_path / "nope"))
+        assert r.returncode == 0 and "Stories medidas: 0" in r.stdout
+
+    def test_a_damaged_ledger_file_exits_2_with_the_path(self, tmp_path):
+        stories = tmp_path / "stories"
+        stories.mkdir()
+        (stories / "bad.yaml").write_text("identity: [unclosed\n", encoding="utf-8")
+        r = self._run("--ledger", str(tmp_path))
+        assert r.returncode == 2 and "bad.yaml" in r.stderr
+
+    def test_exactly_one_source_is_required(self, tmp_path):
+        assert self._run().returncode == 2
+        both = self._run("--ledger", str(tmp_path), "--sprint-status", str(tmp_path / "x"))
+        assert both.returncode == 2
+
+
+def test_the_workflow_syncs_then_reads_the_ledger():
+    text = (SCRIPTS.parent / "workflow.md").read_text(encoding="utf-8")
+    assert text.index("pulse_sync.py sync") < text.index("pulse_dashboard_data.py")
+    assert "--ledger {ledger_dir}" in text and "--sprint-status" not in text
+    assert "{output_folder}/pulse" in text and "pulse_sync.py get" in text
+
+
+def test_the_docs_name_everything_the_dashboard_run_changes():
+    """The loop refuses a tree that is not clean, and the sync writes more than the ledger."""
+    root = SCRIPTS.parents[2]
+    for name in ("README.md", "README.en.md", "docs/MIGRATION.md", "skills/bmad-pulse-setup/SKILL.md",
+                 "skills/bmad-pulse-dashboard/workflow.md"):
+        text = " ".join((root / name).read_text(encoding="utf-8").split())
+        assert "{output_folder}/pulse/`, " in text, name
+        assert "baseline BCP, " in text or "BCP baseline, " in text, name
+
+
+def test_the_workflow_says_the_sync_updates_the_baseline():
+    text = (SCRIPTS.parent / "workflow.md").read_text(encoding="utf-8")
+    assert "Never read or write the BCP baseline file" not in text
+    assert "Never edit the BCP baseline file by hand" in text and "the sync updates it" in text

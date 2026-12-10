@@ -39,10 +39,19 @@ are permissive about the first and absolute about the second.
 """
 from __future__ import annotations
 
+import sys
 import tomllib
 from pathlib import Path
 
 import pytest
+
+from .pulse_helpers import baseline_ids
+from .test_pulse_sync import finish_run, project
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/bmad-pulse-dashboard/scripts"))
+
+from pulse_ledger import load_all  # noqa: E402
+from pulse_sync import sync  # noqa: E402
 
 REPO_ROOT = Path(__file__).parents[1]
 TEMPLATES = REPO_ROOT / "skills/bmad-pulse-setup/assets/customize-templates"
@@ -96,11 +105,12 @@ def test_the_template_does_not_close_the_measurement(path: Path):
     This assertion replaced four earlier ones that pinned the *wording* of a
     track-done instruction living in `on_complete`. The wording was fine; the
     firing point was not, and no phrasing fixes a hook that cannot observe a
-    session which has not started. Measured on story 23.3 of the SIP: 1.05h
+    session which has not started. Measured on one real story: 1.05h
     recorded against a 3.05h span, `first_pass: true` on three review cycles.
 
-    Closing now belongs to the loop plugin at `post_story` — see
-    `assets/loop-plugin/` and `tests/test_loop_plugin.py`.
+    Under the loop nothing closes by hand any more: the dashboard syncs the
+    loop's runs into the ledger, and the plugin's `post_commit` hook only stages
+    token readings — see `assets/loop-plugin/` and `tests/test_loop_plugin.py`.
     """
     text = workflow(path).get("on_complete", "")
     assert "track-done" not in text, (
@@ -126,8 +136,9 @@ def test_the_template_says_where_closing_went(path: Path):
     conclude that the unattended route does not measure. The comment header
     carries the pointer, and this test keeps it there."""
     raw = path.read_text(encoding="utf-8")
-    assert "loop-plugin" in raw
-    assert "post_story" in raw
+    assert "loop-plugin" in raw and "post_commit" in raw
+    assert "post_story" not in raw, "the plugin hooks post_commit, and it closes nothing"
+    assert "closes nothing" in " ".join(raw.replace("#", " ").split())
 
 
 @BOTH
@@ -165,11 +176,11 @@ def test_only_the_bcp_variant_carries_scoring():
     never receives the instruction at all, not even as text that checks and
     skips.
 
-    Scoring stayed in the template while closing moved to the plugin, and the
+    Scoring stayed in the template while closing moved out of it, and the
     asymmetry is the point: scoring must happen BEFORE implementation, which is
     a moment only the workflow can see (end of step-02, spec at
     `ready-for-dev`). Closing must happen AFTER review, which only the
-    orchestrator can see. Each half sits where its moment is observable.
+    orchestrator's runs can show. Each half sits where its moment is observable.
     """
     assert "bmad-bcp-score" in steps_text(BCP)
     assert "bmad-bcp-score" not in all_text(PLAIN)
@@ -231,7 +242,12 @@ def test_an_already_scored_story_is_not_rescored():
     assert "bcp.total" in steps_text(BCP)
 
 
-def test_recalibrate_waits_for_actual_hours():
+def test_the_template_does_not_advise_recalibrating_a_closed_story():
+    """track-done feeds the baseline, so a recalibration after it counts the hours twice."""
+    assert "/bmad-bcp-recalibrate" not in BCP.read_text(encoding="utf-8")
+
+
+def test_recalibrate_waits_for_actual_hours(tmp_path):
     """`actual_hours` is written when the measurement closes. Recalibrating
     before that reads a field that does not exist yet — or, worse, one written
     too early.
@@ -242,17 +258,20 @@ def test_recalibrate_waits_for_actual_hours():
     call after the write, inside the same script, so there is no ordering left
     to get wrong.
 
-    Asserted here rather than in the plugin tests because this is the template's
-    obligation — it must NOT carry a recalibrate step of its own, which would
-    run against the pre-review `actual_hours` and feed the category baseline a
-    number that prices every story scored afterwards.
+    Asserted here because this is the template's obligation — it must NOT carry
+    a recalibrate step of its own, which would run against the pre-review
+    `actual_hours` and feed the category baseline a number that prices every
+    story scored afterwards. The sync that owns the call feeds the baseline only
+    once the loop reports the story done, and only with hours that exist.
     """
     assert "recalibrate" not in all_text(BCP), (
         "the template still recalibrates — it would use the wrong actual_hours"
     )
-    plugin = TEMPLATES.parent / "loop-plugin/track-done-from-journal.py"
-    assert plugin.exists(), "the plugin that owns recalibration is missing"
-    src = plugin.read_text(encoding="utf-8")
-    assert "def recalibrate(" in src
-    # the call has to come after the write, not before it
-    assert src.index("write_fields(status_path") < src.index("recalibrate(repo")
+    root, cfg = project(tmp_path, finished=False, baseline=True)
+    sync(root, cfg)
+    assert baseline_ids(cfg) == [], "the baseline was fed while the story was still running"
+    finish_run(root)
+    sync(root, cfg)
+    assert baseline_ids(cfg) == ["4.2"]
+    story, = load_all(cfg.ledger)
+    assert sum(x["hours"] for x in story["sessions"]) > 0, "the sample entered without hours"
