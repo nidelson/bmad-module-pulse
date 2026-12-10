@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.9"
+# dependencies = ["pyyaml>=6.0"]
+# ///
+"""Sync bmad-loop runs into the measurement ledger. No LLM, no network.
+
+The whole ledger is loaded before anything is written, so a damaged file stops
+the sync with nothing changed. Runs and transcripts may vanish later: sessions
+are merged into the ledger, never mirrored from it.
+
+Exit codes: 0=success, 2=ledger or I/O error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from pulse_config import Config, resolve  # noqa: E402
+from pulse_ledger import (  # noqa: E402
+    LedgerError, StoryRef, load_all, load_unassigned, merge_sessions,
+    new_story, save_story, save_unassigned,
+)
+from pulse_loop_runs import read_runs  # noqa: E402
+from pulse_story_metrics import epic_of, read_story_file, refresh_metrics  # noqa: E402
+from pulse_usage import read_usage  # noqa: E402
+
+SOURCE = "bmad-loop"
+
+
+@dataclass
+class _State:
+    root: Path
+    cfg: Config
+    stories: dict
+    owners: dict
+    unassigned: list
+    loaded_unassigned: list
+    touched: set = field(default_factory=set)
+    warnings: list = field(default_factory=list)
+    accepted: list = field(default_factory=list)
+    added: int = 0
+    updated: int = 0
+
+    def warn(self, message: str) -> None:
+        if message not in self.warnings:
+            self.warnings.append(message)
+
+
+def _ident(story: dict) -> tuple:
+    ref = StoryRef(str(story["identity"]["id"]), str(story["identity"].get("spec_folder") or ""))
+    return ref.spec_folder, ref.id
+
+
+def _load(root: Path, cfg: Config) -> _State:
+    stories = {_ident(s): s for s in load_all(cfg.ledger)}
+    owners = {StoryRef(i, spec).filename: spec for spec, i in stories}
+    loaded = load_unassigned(cfg.ledger)
+    return _State(root, cfg, stories, owners, list(loaded), loaded)
+
+
+def _relative(root: Path, spec: str) -> str:
+    if spec and os.path.isabs(spec):
+        try:
+            return Path(spec).resolve().relative_to(root.resolve()).as_posix()
+        except ValueError:
+            return spec
+    return spec
+
+
+def _ref(state: _State, run, key: str):
+    """The story a session belongs to, or None (with a warning) when it cannot be filed."""
+    ref = StoryRef(key, _relative(state.root, run.spec_folder))
+    try:
+        name = ref.filename
+    except LedgerError as exc:
+        state.warn(f"{run.id}: {exc}; its sessions are unassigned")
+        return None
+    other = state.owners.setdefault(name, ref.spec_folder)
+    if other != ref.spec_folder:
+        raise LedgerError(f"{name}: spec folders {other!r} and {ref.spec_folder!r} share a file name")
+    return ref
+
+
+def _story(state: _State, ref: StoryRef) -> dict:
+    return state.stories.get((ref.spec_folder, ref.id)) or new_story(ref, ref.id, SOURCE)
+
+
+def _stored(state: _State, ref) -> list:
+    return state.unassigned if ref is None else _story(state, ref)["sessions"]
+
+
+def _put(state: _State, story: dict) -> None:
+    state.stories[_ident(story)] = story
+    state.touched.add(_ident(story))
+
+
+def _entry(session, reading, unassigned: bool) -> dict:
+    entry = {"run": session.run, "task": session.task, "role": session.role,
+             "adapter": session.adapter, "phase": session.phase, "started_at": session.started_at,
+             "hours": session.hours, "tokens_quality": reading.quality, "usage": reading.usage}
+    return {**entry, "story_key": session.story_key} if unassigned else entry
+
+
+def _final(stored: list, session) -> bool:
+    mine = next((x for x in stored if (x["run"], x["task"]) == (session.run, session.task)), None)
+    return bool(mine) and mine.get("hours") is not None and mine.get("tokens_quality") == "exact"
+
+
+def _merge(state: _State, old: list, new: list) -> list:
+    merged = merge_sessions(old, new)
+    before = {(x["run"], x["task"]): x for x in old}
+    after = {(x["run"], x["task"]): x for x in merged}
+    for entry in new:
+        key = (entry["run"], entry["task"])
+        if key not in before:
+            state.added += 1
+        elif after[key] != before[key]:
+            state.updated += 1
+    return merged
+
+
+def _read_sessions(state: _State, run, refs: dict) -> None:
+    """Read every session of the run, in order, counting each message once."""
+    seen: frozenset = frozenset()
+    fresh: dict = {}
+    for session in run.sessions:
+        reading = read_usage(session.transcript, session.loop_usage, seen)
+        seen = seen | reading.message_ids
+        if reading.skipped_lines:
+            state.warn(f"{run.id}/{session.task}: {reading.skipped_lines} unreadable transcript line(s)")
+        ref = refs.get(session.task)
+        fresh.setdefault(ref, []).append(_entry(session, reading, ref is None))
+    for ref, entries in fresh.items():
+        if ref is None:
+            state.unassigned = _merge(state, state.unassigned, entries)
+        else:
+            story = _story(state, ref)
+            _put(state, {**story, "sessions": _merge(state, story["sessions"], entries)})
+
+
+def _accept(state: _State, story: dict, stamp: str, front) -> dict:
+    key = story["identity"]["key"]
+    if front is None:
+        state.warn(f"{key}: no story file found; its estimate is empty")
+    for s in story["sessions"]:
+        if s.get("hours") is None:
+            state.warn(f"{key}: session {s['run']}/{s['task']} has no end; its hours are not counted")
+    state.accepted.append(key)
+    rest = {k: v for k, v in story.items() if k not in ("status", "accepted_at")}
+    return {"identity": rest.pop("identity"), "status": "accepted", "accepted_at": stamp, **rest}
+
+
+def _settle(state: _State, run, key: str, ref: StoryRef) -> None:
+    story = _story(state, ref)
+    if story.get("status") == "accepted":
+        return
+    identity = story["identity"]
+    label = f"{run.id}/{key}"
+    front, problems = read_story_file(state.root, run.spec_files.get(key, ()), label)
+    for problem in problems:
+        state.warn(problem)
+    if front is not None:
+        metrics, problems = refresh_metrics(story.get("metrics") or {}, front, state.cfg, label)
+        story = {**story, "metrics": metrics}
+        for problem in problems:
+            state.warn(problem)
+        epic = epic_of(front)
+        if epic and run.spec_folder and identity.get("source") == SOURCE:
+            story = {**story, "identity": {**identity, "key": f"{epic}.{ref.id}"}}
+    if key in run.done:
+        story = _accept(state, story, run.done[key], front)
+    _put(state, story)
+
+
+def _sync_run(state: _State, run) -> None:
+    for warning in run.warnings:
+        state.warn(warning)
+    refs = {s.task: _ref(state, run, s.story_key) if s.is_story else None for s in run.sessions}
+    by_key = {s.story_key: refs[s.task] for s in run.sessions if refs[s.task] is not None}
+    for key in run.done:
+        if key not in by_key and (ref := _ref(state, run, key)) is not None:
+            by_key[key] = ref
+    if not all(_final(_stored(state, refs[s.task]), s) for s in run.sessions):
+        _read_sessions(state, run, refs)
+    for key, ref in by_key.items():
+        _settle(state, run, key, ref)
+
+
+def sync(project_root: Path, cfg: Config) -> dict:
+    root = Path(project_root)
+    state = _load(root, cfg)
+    runs = sorted(read_runs(root), key=lambda r: r.id)
+    for run in runs:
+        _sync_run(state, run)
+    for ident in sorted(state.touched):
+        save_story(cfg.ledger, state.stories[ident])
+    if state.unassigned != state.loaded_unassigned:
+        save_unassigned(cfg.ledger, state.unassigned)
+    return {"runs_read": len(runs), "sessions_added": state.added, "sessions_updated": state.updated,
+            "stories_accepted": state.accepted, "unassigned": len(state.unassigned),
+            "warnings": state.warnings}
+
+
+def format_report(report: dict) -> str:
+    lines = [f"Runs read: {report['runs_read']}",
+             f"Sessions added: {report['sessions_added']}, updated: {report['sessions_updated']}",
+             "Stories accepted: " + (", ".join(report["stories_accepted"]) or "none"),
+             f"Unassigned sessions: {report['unassigned']}"]
+    if report["warnings"]:
+        lines += ["Warnings:"] + [f"  - {w}" for w in report["warnings"]]
+    return "\n".join(lines)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    one = sub.add_parser("sync", help="read loop runs into the ledger")
+    one.add_argument("--project-root", type=Path, required=True)
+    one.add_argument("--ledger-dir", type=Path, help="override the configured ledger folder")
+    one.add_argument("--json", action="store_true", help="print the report as JSON")
+    args = parser.parse_args(argv)
+    try:
+        if not args.project_root.is_dir():
+            raise LedgerError(f"project root is not a folder: {args.project_root}")
+        cfg = resolve(args.project_root)
+        if args.ledger_dir:
+            cfg = cfg._replace(ledger=args.ledger_dir)
+        report = sync(args.project_root, cfg)
+    except (LedgerError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2) if args.json else format_report(report))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

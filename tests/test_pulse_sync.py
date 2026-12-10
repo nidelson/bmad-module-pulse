@@ -1,0 +1,376 @@
+"""Tests for syncing loop runs into the measurement ledger."""
+
+import json
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+from .conftest import FIXTURES_ROOT, run_script
+from .pulse_helpers import end, journal, make_run_dir, start
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills/bmad-pulse-dashboard/scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+from pulse_config import resolve  # noqa: E402
+from pulse_ledger import LedgerError, load_all, load_unassigned  # noqa: E402
+from pulse_sync import sync  # noqa: E402
+
+SYNC = SCRIPTS / "pulse_sync.py"
+STORY = "plans/s/stories/2-x.md"
+BCP = {"schema_version": "1.0", "total": 14, "rule_version": "1.0", "scored_by": "x"}
+FRONT = {"epic": 4, "estimated_hours": 2.0, "category": "backend", "bcp": BCP}
+TASKS = ("2-dev-1", "2-dev-2", "2-review-1")
+
+
+def message(message_id, tokens):
+    return {"type": "assistant", "message": {"id": message_id, "model": "claude-x",
+                                              "usage": {"input_tokens": tokens}}}
+
+
+def write_transcript(path, *messages):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(m) + "\n" for m in messages), encoding="utf-8")
+    return str(path)
+
+
+def state_for(root, shared, spec="plans/s", tasks=("2",), only=TASKS):
+    sessions = []
+    for number, task in enumerate(only, 1):
+        path = root / "t" / ("shared.jsonl" if shared else f"{task}.jsonl")
+        if not path.exists():
+            msgs = [message("m1", 4), message("m2", 6)] if shared else [message(f"m-{task}", number)]
+            write_transcript(path, *msgs)
+        sessions.append({"task_id": task, "role": "review" if "review" in task else "dev",
+                         "adapter": "claude", "transcript_path": str(path),
+                         "result_json": {"plan_halt": task == "2-dev-1"}})
+    return {"source": "stories", "spec_folder": spec, "run_type": "stories",
+            "tasks": {t: {"spec_file": STORY, "sessions": sessions} for t in tasks}}
+
+
+def run_body(finished, ts0=0, done=True):
+    events = [start("2-dev-1", ts0), end("2-dev-1", ts0 + 900),
+              start("2-dev-2", ts0 + 1000), end("2-dev-2", ts0 + 2800), start("2-review-1", ts0 + 3000)]
+    if finished:
+        events.append(end("2-review-1", ts0 + 3900))
+        if done:
+            events.append({"ts": ts0 + 4000, "kind": "story-done", "story_key": "2"})
+    return journal(*events)
+
+
+def set_frontmatter(root, **fields):
+    path = root / STORY
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("---\n" + yaml.safe_dump({**FRONT, **fields}) + "---\n# Story\n", encoding="utf-8")
+
+
+def project(tmp_path, extra_run=None, finished=True, shared_transcript=False):
+    root = tmp_path / "proj"
+    root.mkdir()
+    set_frontmatter(root)
+    make_run_dir(root, "r1", state_for(root, shared_transcript), run_body(finished))
+    if extra_run == "deferred":
+        make_run_dir(root, "r0", state_for(root, False, only=("2-dev-1",)),
+                     journal(start("2-dev-1", 0), end("2-dev-1", 3600)))
+    if extra_run == "sweep":
+        make_run_dir(root, "r0", {"run_type": "sweep", "tasks": {}},
+                     journal(start("dw-fix-dev-1", 0, story_key="dw-fix"), end("dw-fix-dev-1", 60)))
+    return root, resolve(root)
+
+
+def finish_run(root):
+    make_run_dir(root, "r1", state_for(root, False), run_body(True))
+
+
+def snapshot(ledger):
+    return {str(p.relative_to(ledger)): p.read_bytes() for p in sorted(ledger.rglob("*")) if p.is_file()}
+
+
+def story_bytes(root):
+    return (root / STORY).read_bytes()
+
+
+def corrupt(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("identity: [unclosed\n", encoding="utf-8")
+
+
+def install_core_resolver(root, output_folder, resolver=None):
+    scripts = root / "_bmad" / "scripts"
+    scripts.mkdir(parents=True)
+    shutil.copy(resolver or FIXTURES_ROOT / "bmad-core" / "resolve_config.py", scripts / "resolve_config.py")
+    (root / "_bmad" / "config.toml").write_text(f'[core]\noutput_folder = "{output_folder}"\n', encoding="utf-8")
+
+
+def the_story(cfg):
+    story, = load_all(cfg.ledger)
+    return story
+
+
+def test_a_finished_story_is_measured_and_accepted(tmp_path):
+    root, cfg = project(tmp_path)
+    assert sync(root, cfg)["stories_accepted"] == ["4.2"]
+    story = load_all(cfg.ledger)[0]
+    assert (story["status"], story["identity"]["key"]) == ("accepted", "4.2")
+    assert story["metrics"]["bcp_at_start"]["total"] == 14
+    assert sum(x["hours"] for x in story["sessions"] if x["phase"] == "downstream") == 0.75
+
+
+def test_the_story_has_the_documented_shape(tmp_path):
+    root, cfg = project(tmp_path)
+    sync(root, cfg)
+    story = the_story(cfg)
+    assert story["identity"] == {"id": "2", "spec_folder": "plans/s", "key": "4.2", "source": "bmad-loop"}
+    assert story["accepted_at"] == "1970-01-01T01:06:40+00:00"
+    assert story["metrics"] == {
+        "estimated_hours": 2.0, "category": "backend",
+        "bcp_at_start": {"total": 14, "rule_version": "1.0", "scored_by": "x"},
+        "estimation_basis": "bcp", "bcp_total": 14}
+    assert list(story["sessions"][0]) == ["run", "task", "role", "adapter", "phase", "started_at",
+                                          "hours", "tokens_quality", "usage"]
+
+
+def test_syncing_twice_gives_identical_files(tmp_path):
+    root, cfg = project(tmp_path)
+    sync(root, cfg)
+    before = snapshot(cfg.ledger)
+    report = sync(root, cfg)
+    assert snapshot(cfg.ledger) == before
+    assert (report["sessions_added"], report["stories_accepted"]) == (0, [])
+
+
+def test_deleting_the_run_changes_nothing(tmp_path):
+    root, cfg = project(tmp_path)
+    sync(root, cfg)
+    before = snapshot(cfg.ledger)
+    shutil.rmtree(root / ".bmad-loop")
+    sync(root, cfg)
+    assert snapshot(cfg.ledger) == before
+
+
+def test_a_deferred_run_and_its_retry_add_up(tmp_path):
+    root, cfg = project(tmp_path, extra_run="deferred")
+    sync(root, cfg)
+    story = the_story(cfg)
+    assert story["status"] == "accepted" and {x["run"] for x in story["sessions"]} == {"r0", "r1"}
+
+
+def test_the_next_sync_completes_a_run_in_progress(tmp_path):
+    root, cfg = project(tmp_path, finished=False)
+    sync(root, cfg)
+    assert the_story(cfg)["status"] == "open"
+    finish_run(root)
+    assert sync(root, cfg)["stories_accepted"] == ["4.2"]
+
+
+def test_resumed_sessions_sharing_a_transcript_count_it_once(tmp_path):
+    root, cfg = project(tmp_path, shared_transcript=True)
+    sync(root, cfg)
+    usages = [x["usage"] for x in the_story(cfg)["sessions"]]
+    assert sum(u["input"] for us in usages for u in us) == 10
+
+
+def test_a_session_resuming_a_shared_transcript_is_not_counted_twice(tmp_path):
+    root, cfg = project(tmp_path)
+    shared = root / "t" / "shared.jsonl"
+    path = write_transcript(shared, message("m1", 4))
+    first = {"task_id": "2-dev-1", "role": "dev", "adapter": "claude", "transcript_path": path}
+    second = {**first, "task_id": "2-dev-2"}
+    state = {"source": "stories", "spec_folder": "plans/s",
+             "tasks": {"2": {"spec_file": STORY, "sessions": [first, second]}}}
+    make_run_dir(root, "r1", state, journal(start("2-dev-1", 0), end("2-dev-1", 900)))
+    sync(root, cfg)
+    write_transcript(shared, message("m1", 4), message("m2", 6))
+    make_run_dir(root, "r1", state, journal(start("2-dev-1", 0), end("2-dev-1", 900),
+                                           start("2-dev-2", 1000), end("2-dev-2", 1900)))
+    sync(root, cfg)
+    sessions = the_story(cfg)["sessions"]
+    assert len(sessions) == 2
+    assert sum(u["input"] for x in sessions for u in x["usage"]) == 10
+
+
+def test_the_estimate_freezes_when_the_story_is_accepted(tmp_path):
+    root, cfg = project(tmp_path)
+    sync(root, cfg)
+    set_frontmatter(root, estimated_hours=99)
+    sync(root, cfg)
+    assert the_story(cfg)["metrics"]["estimated_hours"] == 2.0
+
+
+def test_an_open_story_follows_the_frontmatter_and_keeps_what_it_lost(tmp_path):
+    root, cfg = project(tmp_path, finished=False)
+    sync(root, cfg)
+    set_frontmatter(root, estimated_hours=3.0, bcp={**BCP, "total": 20}, category=None)
+    sync(root, cfg)
+    metrics = the_story(cfg)["metrics"]
+    assert (metrics["estimated_hours"], metrics["bcp_total"], metrics["bcp_at_start"]["total"]) == (3.0, 20, 14)
+    assert metrics["category"] == "backend"
+
+
+def test_the_key_follows_the_epic_while_the_story_is_open(tmp_path):
+    root, cfg = project(tmp_path, finished=False)
+    (root / STORY).write_text("# no frontmatter yet\n", encoding="utf-8")
+    report = sync(root, cfg)
+    assert the_story(cfg)["identity"]["key"] == "2"
+    assert any("frontmatter" in w for w in report["warnings"])
+    set_frontmatter(root)
+    sync(root, cfg)
+    assert the_story(cfg)["identity"]["key"] == "4.2"
+
+
+def test_a_bcp_block_of_another_schema_is_ignored_and_reported(tmp_path):
+    root, cfg = project(tmp_path)
+    set_frontmatter(root, bcp={**BCP, "schema_version": "9.9"})
+    report = sync(root, cfg)
+    assert "bcp_at_start" not in the_story(cfg)["metrics"]
+    assert any("schema_version" in w for w in report["warnings"])
+
+
+def test_dates_in_the_frontmatter_are_stored_as_text(tmp_path):
+    root, cfg = project(tmp_path)
+    (root / STORY).write_text("---\nepic: 4\ncategory: 2026-12-10\n---\n", encoding="utf-8")
+    sync(root, cfg)
+    assert the_story(cfg)["metrics"]["category"] == "2026-12-10"
+
+
+def test_a_sweep_goes_to_unassigned(tmp_path):
+    root, cfg = project(tmp_path, extra_run="sweep")
+    sync(root, cfg)
+    assert [x["run"] for x in load_unassigned(cfg.ledger)] == ["r0"]
+    assert load_unassigned(cfg.ledger)[0]["story_key"] == "dw-fix"
+
+
+def test_a_story_done_without_sessions_is_still_accepted(tmp_path):
+    root, cfg = project(tmp_path)
+    make_run_dir(root, "r1", {"source": "stories", "spec_folder": "plans/s", "tasks": {}},
+                 journal({"ts": 5, "kind": "story-done", "story_key": "2"}))
+    assert sync(root, cfg)["stories_accepted"] == ["2"]
+    assert the_story(cfg)["sessions"] == []
+
+
+def test_accepting_a_story_with_an_unfinished_session_says_so(tmp_path):
+    root, cfg = project(tmp_path)
+    make_run_dir(root, "r1", state_for(root, False),
+                 journal(start("2-dev-2", 0), {"ts": 5, "kind": "story-done", "story_key": "2"}))
+    report = sync(root, cfg)
+    assert "4.2: session r1/2-dev-2 has no end; its hours are not counted" in report["warnings"]
+
+
+def test_a_missing_story_file_is_reported_when_accepting(tmp_path):
+    root, cfg = project(tmp_path)
+    (root / STORY).unlink()
+    assert any("no story file" in w for w in sync(root, cfg)["warnings"])
+
+
+def test_an_unsafe_story_id_goes_to_unassigned_with_a_warning(tmp_path):
+    root, cfg = project(tmp_path)
+    state = {"source": "stories", "spec_folder": "plans/s", "tasks": {"a b": {"sessions": [
+        {"task_id": "a b-dev-1", "transcript_path": ""}]}}}
+    make_run_dir(root, "r2", state, journal(start("a b-dev-1", 0, story_key="a b"), end("a b-dev-1", 60)))
+    report = sync(root, cfg)
+    assert [x["task"] for x in load_unassigned(cfg.ledger)] == ["a b-dev-1"]
+    assert any("unsafe story id" in w for w in report["warnings"])
+    assert len(load_all(cfg.ledger)) == 1
+
+
+def test_sprint_status_mode_uses_the_story_key(tmp_path):
+    root, cfg = project(tmp_path)
+    shutil.rmtree(root / ".bmad-loop")
+    state = {"source": "sprint-status", "tasks": {"4-1-login": {"spec_file": STORY, "sessions": [
+        {"task_id": "4-1-login-dev-1", "transcript_path": ""}]}}}
+    make_run_dir(root, "r1", state, journal(start("4-1-login-dev-1", 0, story_key="4-1-login"),
+                                           end("4-1-login-dev-1", 60),
+                                           {"ts": 90, "kind": "story-done", "story_key": "4-1-login"}))
+    assert sync(root, cfg)["stories_accepted"] == ["4-1-login"]
+    assert (cfg.ledger / "stories" / "4-1-login.yaml").exists()
+
+
+def test_an_absolute_spec_folder_inside_the_project_is_made_relative(tmp_path):
+    root, cfg = project(tmp_path)
+    shutil.rmtree(root / ".bmad-loop")
+    make_run_dir(root, "r1", state_for(root, False, spec=str(root / "plans" / "s")), run_body(True))
+    sync(root, cfg)
+    assert the_story(cfg)["identity"]["spec_folder"] == "plans/s"
+
+
+def test_two_specs_with_one_name_stop_the_sync_before_any_write(tmp_path):
+    root, cfg = project(tmp_path)
+    make_run_dir(root, "r2", state_for(root, False, spec="other/s"), run_body(True))
+    with pytest.raises(LedgerError, match="s--2.yaml"):
+        sync(root, cfg)
+    assert not cfg.ledger.exists()
+
+
+def test_the_story_file_is_never_written(tmp_path):
+    root, cfg = project(tmp_path)
+    before = story_bytes(root)
+    sync(root, cfg)
+    assert story_bytes(root) == before
+
+
+def test_the_report_carries_runs_counts_and_skipped_lines(tmp_path):
+    root, cfg = project(tmp_path)
+    (root / "t" / "2-dev-2.jsonl").write_text("{broken\n" + (root / "t" / "2-dev-2.jsonl").read_text())
+    report = sync(root, cfg)
+    assert (report["runs_read"], report["sessions_added"], report["unassigned"]) == (1, 3, 0)
+    assert any("2-dev-2" in w and "unreadable transcript line" in w for w in report["warnings"])
+
+
+def test_cli_stops_on_a_broken_ledger_file(tmp_path):
+    root, cfg = project(tmp_path)
+    corrupt(cfg.ledger / "stories" / "s--2.yaml")
+    p = run_script(SYNC, "sync", "--project-root", str(root))
+    assert p.returncode == 2 and "s--2.yaml" in p.stderr
+
+
+def test_cli_prints_json_and_honours_the_ledger_dir(tmp_path):
+    root, cfg = project(tmp_path)
+    out = tmp_path / "elsewhere"
+    p = run_script(SYNC, "sync", "--project-root", str(root), "--ledger-dir", str(out), "--json")
+    assert p.returncode == 0 and json.loads(p.stdout)["stories_accepted"] == ["4.2"]
+    assert (out / "stories" / "s--2.yaml").exists() and not cfg.ledger.exists()
+
+
+def test_cli_text_summary_lists_warnings(tmp_path):
+    root, _ = project(tmp_path)
+    (root / STORY).unlink()
+    p = run_script(SYNC, "sync", "--project-root", str(root))
+    assert p.returncode == 0 and "Warnings" in p.stdout and "no story file" in p.stdout
+
+
+def test_cli_rejects_a_missing_project_root(tmp_path):
+    p = run_script(SYNC, "sync", "--project-root", str(tmp_path / "nope"))
+    assert p.returncode == 2 and "nope" in p.stderr
+
+
+def test_config_defaults_and_toml_override(tmp_path):
+    assert resolve(tmp_path).ledger == tmp_path / "_bmad-output" / "pulse"
+    install_core_resolver(tmp_path, output_folder="{project-root}/out")
+    assert resolve(tmp_path).ledger == tmp_path / "out" / "pulse"
+
+
+def test_config_reads_pulse_fields_and_paths_from_toml(tmp_path):
+    install_core_resolver(tmp_path, output_folder="{project-root}/out")
+    with open(tmp_path / "_bmad" / "config.toml", "a", encoding="utf-8") as handle:
+        handle.write('[modules.pulse]\npulse_field_category = "area"\n'
+                     'pulse_data_folder = "{output_folder}/data"\n')
+    cfg = resolve(tmp_path)
+    assert cfg.field_category == "area" and cfg.field_estimated_hours == "estimated_hours"
+    assert cfg.sprint_status == tmp_path / "out" / "data" / "sprint-status.yaml"
+    assert cfg.baseline == tmp_path / "out" / "implementation-artifacts" / "bcp-baseline.yaml"
+
+
+def test_config_falls_back_to_the_yaml_bridge(tmp_path):
+    (tmp_path / "_bmad").mkdir()
+    (tmp_path / "_bmad" / "config.yaml").write_text("output_folder: '{project-root}/yy'\n", encoding="utf-8")
+    assert resolve(tmp_path).ledger == tmp_path / "yy" / "pulse"
+
+
+def test_a_failing_core_resolver_is_reported_not_swallowed(tmp_path, capsys):
+    broken = tmp_path / "broken.py"
+    broken.write_text("import sys\nsys.exit(3)\n", encoding="utf-8")
+    install_core_resolver(tmp_path, "{project-root}/out", resolver=broken)
+    assert resolve(tmp_path).ledger == tmp_path / "_bmad-output" / "pulse"
+    assert "resolve_config.py" in capsys.readouterr().err
