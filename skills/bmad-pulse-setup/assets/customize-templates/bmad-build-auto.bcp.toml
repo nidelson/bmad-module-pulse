@@ -45,10 +45,9 @@
 #
 # IF YOU DRIVE `bmad-build-auto` WITHOUT `bmad-loop`, the plugin never fires and
 # stories will carry `start_ts` with no `end_ts`, and no recalibration sample.
-# Close them with `/bmad-pulse-track-done <story_id>` then
-# `/bmad-bcp-recalibrate --story <path> --actual-hours <h>`, or use
-# `bmad-pulse-track-backfill` after the fact. An open measurement is visible and
-# fixable; a wrong one is neither.
+# Close them with `/bmad-pulse-track-done <story_id>`, or use
+# `bmad-pulse-track-backfill` after the fact: either one adds the sample. An open
+# measurement is visible and fixable; a wrong one is neither.
 
 [workflow]
 

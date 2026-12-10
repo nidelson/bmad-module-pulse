@@ -242,6 +242,11 @@ def test_an_already_scored_story_is_not_rescored():
     assert "bcp.total" in steps_text(BCP)
 
 
+def test_the_template_does_not_advise_recalibrating_a_closed_story():
+    """track-done feeds the baseline, so a recalibration after it counts the hours twice."""
+    assert "/bmad-bcp-recalibrate" not in BCP.read_text(encoding="utf-8")
+
+
 def test_recalibrate_waits_for_actual_hours(tmp_path):
     """`actual_hours` is written when the measurement closes. Recalibrating
     before that reads a field that does not exist yet — or, worse, one written
