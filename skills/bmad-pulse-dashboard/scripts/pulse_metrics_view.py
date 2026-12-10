@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from pulse_ledger import StoryRef  # noqa: E402
 
-__all__ = ["actual_hours", "as_pulse_metrics", "read_date", "story_names"]
+__all__ = ["actual_hours", "as_pulse_metrics", "bcp_total", "read_date", "story_names"]
 
 
 def _num(value) -> Optional[float]:
@@ -45,10 +45,15 @@ def actual_hours(story: dict) -> Optional[float]:
     return sum(h or 0 for h in hours)
 
 
+def bcp_total(metrics: dict) -> Optional[float]:
+    """The story's final BCP: refreshed from the story file, else recorded at the close, else at the start."""
+    blocks = [metrics.get("bcp_recorded"), metrics.get("bcp_at_start")]
+    totals = [metrics.get("bcp_total"), *(b.get("total") for b in blocks if isinstance(b, dict))]
+    return next((t for t in map(_num, totals) if t is not None), None)
+
+
 def _bcp_recorded(metrics: dict, hours: float, estimated: float) -> Optional[dict]:
-    total = _num(metrics.get("bcp_total"))
-    if total is None:
-        total = _num((metrics.get("bcp_at_start") or {}).get("total"))
+    total = bcp_total(metrics)
     if total is None or total <= 0:
         return None
     actual, planned = round(hours / total, 4), round(estimated / total, 4)

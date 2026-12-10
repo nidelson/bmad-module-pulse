@@ -26,16 +26,16 @@ SUPPORTED_SKILLS = {
 
 # Skills whose template has a BCP variant. Three different reasons:
 #
-# `bmad-build` and `bmad-code-review` own `on_complete`, which recalibration
-# extends. Their variant REPLACES the plain template at the same destination —
-# the two are alternatives, never both, so a project with scoring disabled never
-# receives the recalibrate instruction at all, not even as text that checks and
-# skips. `bmad-dev-story` carries track-start, which recalibration does not
-# extend, so it has no variant.
+# `bmad-build` and `bmad-code-review` own `on_complete`, which closes the story;
+# the close feeds the BCP baseline. Their variant REPLACES the plain template at
+# the same destination — the two are alternatives, never both, so a project with
+# scoring disabled never receives the BCP instruction at all, not even as text
+# that checks and skips. `bmad-dev-story` carries track-start, which the baseline
+# does not depend on, so it has no variant.
 #
-# `bmad-build-auto` is the unattended counterpart of `bmad-build` and carries
-# BOTH halves on its variant: recalibrate on `on_complete`, and — unique to this
-# route — the *scoring* trigger itself. On the interactive route scoring lives in
+# `bmad-build-auto` is the unattended counterpart of `bmad-build`, and its
+# variant carries — unique to this route — the *scoring* trigger. On the
+# interactive route scoring lives in
 # `bmad-create-story`, but an orchestrator-driven run may never call that skill:
 # the loop dispatches build-auto against a story id, and the spec is written by
 # step-02 of the very same workflow. The a-priori window is therefore the end of
@@ -97,8 +97,8 @@ def main() -> int:
     parser.add_argument("--force", action="store_true",
                         help="overwrite an existing destination file")
     parser.add_argument("--with-bcp", action="store_true",
-                        help="emit the variant that chains BCP recalibrate after "
-                             "track-done; only when pulse_estimation_method is 'bcp'")
+                        help="emit the BCP variant of the template; "
+                             "only when pulse_estimation_method is 'bcp'")
     args = parser.parse_args()
     return emit(args.project_root, args.skill, args.force, args.with_bcp)
 

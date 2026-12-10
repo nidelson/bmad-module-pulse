@@ -189,7 +189,7 @@ def accepted(**metrics):
 
 def test_the_hours_fall_back_to_the_sessions(tmp_path):
     root, cfg = project(tmp_path, baseline=True)
-    assert add_baseline_samples(root, cfg, [accepted()]) == []
+    assert add_baseline_samples(root, cfg, [accepted()]) == (1, [])
     data = yaml.safe_load(cfg.baseline.read_text())
     assert data["categories"]["web"]["samples"][0]["actual_hours"] == 1.5
 
@@ -198,7 +198,7 @@ def test_upstream_hours_do_not_enter_the_baseline_sample(tmp_path):
     root, cfg = project(tmp_path, baseline=True)
     story = accepted()
     story["sessions"] = [{"hours": 9.0, "phase": "upstream"}, {"hours": 1.5, "phase": "downstream"}]
-    assert add_baseline_samples(root, cfg, [story]) == []
+    assert add_baseline_samples(root, cfg, [story]) == (1, [])
     data = yaml.safe_load(cfg.baseline.read_text())
     assert data["categories"]["web"]["samples"][0]["actual_hours"] == 1.5
 
@@ -206,23 +206,23 @@ def test_upstream_hours_do_not_enter_the_baseline_sample(tmp_path):
 @pytest.mark.parametrize("metrics", [{"bcp_total": 0}, {"category": ""}, {"actual_hours": 0}])
 def test_a_story_without_a_complete_sample_is_skipped_silently(tmp_path, metrics):
     root, cfg = project(tmp_path)  # no baseline file: it would warn if a sample existed
-    assert add_baseline_samples(root, cfg, [accepted(**metrics)]) == []
+    assert add_baseline_samples(root, cfg, [accepted(**metrics)]) == (0, [])
 
 
 def test_a_failing_script_is_a_warning_with_its_message(tmp_path):
     root, cfg = project(tmp_path)
     cfg.baseline.parent.mkdir(parents=True, exist_ok=True)
     cfg.baseline.write_text("categories: [unclosed\n")
-    warnings = add_baseline_samples(root, cfg, [accepted()])
-    assert len(warnings) == 1 and "baseline" in warnings[0] and "error" in warnings[0]
+    added, warnings = add_baseline_samples(root, cfg, [accepted()])
+    assert added == 0 and len(warnings) == 1 and "baseline" in warnings[0] and "error" in warnings[0]
 
 
 def test_a_missing_script_is_a_warning(tmp_path, monkeypatch):
     import pulse_legacy
     root, cfg = project(tmp_path, baseline=True)
     monkeypatch.setattr(pulse_legacy, "RECALIBRATE", tmp_path / "nope.py")
-    warnings = add_baseline_samples(root, cfg, [accepted()])
-    assert len(warnings) == 1 and "recalibrate" in warnings[0]
+    added, warnings = add_baseline_samples(root, cfg, [accepted()])
+    assert added == 0 and len(warnings) == 1 and "recalibrate" in warnings[0]
 
 
 def test_the_samples_file_never_lands_in_the_project(tmp_path):

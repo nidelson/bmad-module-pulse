@@ -13,8 +13,9 @@
 # errors, because an absent customization file is a valid state.
 #
 # WHAT THIS FILE DOES *NOT* DO, AND WHY. It starts the measurement and never
-# closes it. Closing belongs to the loop plugin at `post_story` — see
-# `assets/loop-plugin/`.
+# closes it. Closing belongs to the ledger sync, which the dashboard runs over
+# the loop's own runs. The loop plugin (`post_commit`, see `assets/loop-plugin/`)
+# only captures token counts; it closes nothing.
 #
 # The first version of this template closed the measurement from `on_complete`,
 # copying `bmad-build.toml`, where that is correct and says so: "review has

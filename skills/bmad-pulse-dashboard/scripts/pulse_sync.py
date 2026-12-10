@@ -193,7 +193,7 @@ def _sync_run(state: _State, run) -> None:
 def _skipped() -> dict:
     """The report of a sync that did nothing: the ledger is written only in the main checkout."""
     return {"legacy_imported": [], "runs_read": 0, "sessions_added": 0, "sessions_updated": 0,
-            "stories_accepted": [], "unassigned": 0, "warnings": [LOOP_SESSION]}
+            "stories_accepted": [], "baseline_samples": 0, "unassigned": 0, "warnings": [LOOP_SESSION]}
 
 
 def sync(project_root: Path, cfg: Config, recalibrate: bool = True) -> dict:
@@ -218,14 +218,16 @@ def sync(project_root: Path, cfg: Config, recalibrate: bool = True) -> dict:
         save_story(cfg.ledger, state.stories[ident])
     if state.unassigned != state.loaded_unassigned:
         save_unassigned(cfg.ledger, state.unassigned)
+    samples = 0
     if recalibrate:
         fresh = [state.stories[i] for i in sorted(state.touched)
                  if state.stories[i]["identity"]["key"] in state.accepted]
-        for note in add_baseline_samples(root, cfg, fresh):
+        samples, notes = add_baseline_samples(root, cfg, fresh)
+        for note in notes:
             state.warn(note)
     return {"legacy_imported": imported, "runs_read": len(runs), "sessions_added": state.added,
             "sessions_updated": state.updated, "stories_accepted": state.accepted,
-            "unassigned": len(state.unassigned), "warnings": state.warnings}
+            "baseline_samples": samples, "unassigned": len(state.unassigned), "warnings": state.warnings}
 
 
 def format_report(report: dict) -> str:
@@ -233,6 +235,8 @@ def format_report(report: dict) -> str:
              f"Sessions added: {report['sessions_added']}, updated: {report['sessions_updated']}",
              "Stories accepted: " + (", ".join(report["stories_accepted"]) or "none"),
              f"Unassigned sessions: {report['unassigned']}"]
+    if report["baseline_samples"]:
+        lines.append(f"BCP baseline samples added: {report['baseline_samples']}")
     if report["legacy_imported"]:
         lines.insert(0, f"Legacy entries imported: {len(report['legacy_imported'])}")
     if report["warnings"]:
@@ -255,7 +259,8 @@ def main(argv=None) -> int:
     for each in (one, two, three):
         each.add_argument("--project-root", type=Path, required=True)
         each.add_argument("--ledger-dir", type=Path, help="override the configured ledger folder")
-    one.add_argument("--no-recalibrate", action="store_true", help="do not add samples to the BCP baseline")
+    for each in (one, three):
+        each.add_argument("--no-recalibrate", action="store_true", help="do not add samples to the BCP baseline")
     one.add_argument("--json", action="store_true", help="print the report as JSON")
     args = parser.parse_args(argv)
     try:
@@ -268,7 +273,8 @@ def main(argv=None) -> int:
             print(json.dumps(get(cfg, args.story), indent=2, ensure_ascii=False, default=str))
             return 0
         if args.command == "set":
-            entry = set_fields(cfg, args.project_root, args.story, args.spec_folder, args.fields, args.accept, args.replace)
+            entry = set_fields(cfg, args.project_root, args.story, args.spec_folder, args.fields,
+                               args.accept, args.replace, not args.no_recalibrate)
             print(SKIPPED if entry is None else json.dumps(entry, indent=2, ensure_ascii=False, default=str))
             return 0
         report = sync(args.project_root, cfg, not args.no_recalibrate)

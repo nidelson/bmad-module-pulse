@@ -25,7 +25,7 @@ from pulse_ledger import (  # noqa: E402
     LedgerError, StoryNotFound, StoryRef, find_story, load_all, load_story, new_story, relative_spec,
     save_story,
 )
-from pulse_legacy import SOURCE as LEGACY, import_legacy  # noqa: E402
+from pulse_legacy import SOURCE as LEGACY, add_baseline_samples, import_legacy  # noqa: E402
 from pulse_metrics_view import as_pulse_metrics, read_date, story_names  # noqa: E402
 
 SKIPPED = "skipped: loop session; nothing was written, the sync records this story"
@@ -42,8 +42,12 @@ def in_loop_session() -> bool:
     return bool(os.environ.get("BMAD_LOOP_TASK_ID"))
 
 
+def _warn(note: str) -> None:
+    print(f"warning: {note}", file=sys.stderr)
+
+
 def _import_legacy(cfg: Config) -> None:
-    import_legacy(cfg, lambda note: print(f"warning: {note}", file=sys.stderr))
+    import_legacy(cfg, _warn)
 
 
 def _view(cfg: Config, found: dict) -> dict:
@@ -106,12 +110,19 @@ def _merged(story: dict, fields: dict, accept: bool, replace: bool) -> dict:
 
 
 def set_fields(cfg: Config, root: Path, key: str, spec_folder: str, fields_text: str,
-               accept: bool, replace: bool = False) -> object:
-    """Merge `fields` into the story's metrics; returns the entry, or None inside a loop session."""
+               accept: bool, replace: bool = False, recalibrate: bool = True) -> object:
+    """Merge `fields` into the story's metrics; returns the entry, or None inside a loop session.
+
+    Closing an open story adds its sample to the BCP baseline; a problem there is only a warning.
+    """
     fields = parse_fields(fields_text)
     if in_loop_session():
         return None
     _import_legacy(cfg)
-    story = _merged(_locate(cfg, root, key, spec_folder), fields, accept, replace)
+    before = _locate(cfg, root, key, spec_folder)
+    story = _merged(before, fields, accept, replace)
     save_story(cfg.ledger, story)
+    if recalibrate and accept and before.get("status") != "accepted":
+        for note in add_baseline_samples(root, cfg, [story])[1]:
+            _warn(note)
     return _view(cfg, story)

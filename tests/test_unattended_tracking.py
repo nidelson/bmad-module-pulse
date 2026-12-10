@@ -136,8 +136,9 @@ def test_the_template_says_where_closing_went(path: Path):
     conclude that the unattended route does not measure. The comment header
     carries the pointer, and this test keeps it there."""
     raw = path.read_text(encoding="utf-8")
-    assert "loop-plugin" in raw
-    assert "post_story" in raw
+    assert "loop-plugin" in raw and "post_commit" in raw
+    assert "post_story" not in raw, "the plugin hooks post_commit, and it closes nothing"
+    assert "closes nothing" in " ".join(raw.replace("#", " ").split())
 
 
 @BOTH

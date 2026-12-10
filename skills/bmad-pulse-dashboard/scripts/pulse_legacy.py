@@ -26,7 +26,7 @@ from pulse_config import Config  # noqa: E402
 from pulse_ledger import (  # noqa: E402
     SAFE_ID, LedgerError, StoryRef, load_all, new_story, same_story, save_story,
 )
-from pulse_metrics_view import actual_hours, read_date  # noqa: E402
+from pulse_metrics_view import actual_hours, bcp_total, read_date  # noqa: E402
 
 try:
     import yaml
@@ -166,7 +166,7 @@ def _number(value) -> bool:
 
 def _sample(story: dict) -> Optional[dict]:
     metrics = story.get("metrics") or {}
-    hours, total, category = actual_hours(story), metrics.get("bcp_total"), metrics.get("category")
+    hours, total, category = actual_hours(story), bcp_total(metrics), metrics.get("category")
     if not (_number(hours) and _number(total) and category):
         return None
     sample = {"category": category, "bcp_total": total, "actual_hours": hours,
@@ -174,25 +174,29 @@ def _sample(story: dict) -> Optional[dict]:
     return {**sample, "at": story["accepted_at"]} if story.get("accepted_at") else sample
 
 
-def add_baseline_samples(project_root: Path, cfg: Config, accepted: list) -> list:
-    """Feed the stories accepted in this sync to the recalibrate script; return warnings."""
-    samples = [s for s in map(_sample, accepted) if s]
-    if not samples:
-        return []
-    if not cfg.baseline.is_file():
-        return [f"baseline not found at {cfg.baseline}; {len(samples)} sample(s) were not added"]
-    if not RECALIBRATE.is_file():
-        return [f"baseline not updated: recalibrate script not found at {RECALIBRATE}"]
+def _recalibrate(project_root: Path, cfg: Config, samples: list) -> subprocess.CompletedProcess:
     with tempfile.TemporaryDirectory() as tmp:
         file = Path(tmp) / "samples.json"
         file.write_text(json.dumps(samples), encoding="utf-8")
-        try:
-            proc = subprocess.run([sys.executable, str(RECALIBRATE), "--baseline", str(cfg.baseline),
-                                   "--samples", str(file)], capture_output=True, text=True,
-                                  timeout=60, cwd=project_root)
-        except (OSError, subprocess.SubprocessError) as exc:
-            return [f"baseline not updated: recalibrate could not run ({exc})"]
+        return subprocess.run([sys.executable, str(RECALIBRATE), "--baseline", str(cfg.baseline),
+                               "--samples", str(file)], capture_output=True, text=True,
+                              timeout=60, cwd=project_root)
+
+
+def add_baseline_samples(project_root: Path, cfg: Config, accepted: list) -> tuple:
+    """Feed newly accepted stories to the recalibrate script; return (samples added, warnings)."""
+    samples = [s for s in map(_sample, accepted) if s]
+    if not samples:
+        return 0, []
+    if not cfg.baseline.is_file():
+        return 0, [f"baseline not found at {cfg.baseline}; {len(samples)} sample(s) were not added"]
+    if not RECALIBRATE.is_file():
+        return 0, [f"baseline not updated: recalibrate script not found at {RECALIBRATE}"]
+    try:
+        proc = _recalibrate(project_root, cfg, samples)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 0, [f"baseline not updated: recalibrate could not run ({exc})"]
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip()
-        return [f"baseline not updated: recalibrate exited {proc.returncode}: {detail}"]
-    return []
+        return 0, [f"baseline not updated: recalibrate exited {proc.returncode}: {detail}"]
+    return sum(c["applied"] for c in json.loads(proc.stdout)["categories"].values()), []

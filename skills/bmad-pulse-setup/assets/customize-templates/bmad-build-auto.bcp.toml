@@ -25,8 +25,9 @@
 # there is, since the estimate exists and no code does.
 #
 # WHAT MOVED OUT OF THIS FILE, AND WHY. Both closing steps — `track-done` and
-# `bcp-recalibrate` — now live in the loop plugin at `post_story`, see
-# `assets/loop-plugin/`.
+# `bcp-recalibrate` — belong to the ledger sync, which the dashboard runs over
+# the loop's own runs. The loop plugin (`post_commit`, see `assets/loop-plugin/`)
+# only captures token counts; it closes nothing.
 #
 # The first version closed them from `on_complete`, copying `bmad-build.bcp.toml`
 # where that is correct and says so: "review has already run inside this workflow

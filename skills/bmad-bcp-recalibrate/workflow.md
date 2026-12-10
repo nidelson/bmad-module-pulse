@@ -8,6 +8,8 @@ This is what makes predictability mean something. A recalibrated factor is the s
 
 **Non-negotiable — works without PULSE:** the source of `actual_hours` is agnostic. It reads `pulse_metrics.actual_hours` from the story **if present** (a file convention, zero cross-awareness) **or** accepts a manual `--actual-hours`. The script never imports, requires or checks for PULSE — `actual_hours` is just a number.
 
+**Not needed for a story closed through PULSE:** `track-done`, `track-backfill` and the dashboard sync already add that story's sample. Running this skill on it can count the same hours twice, because the two samples may carry different ids.
+
 The deterministic part lives in `scripts/recalibrate.py` (window mean, dedup by id, chronological order, `is_seed` flip, snapshot into `history`). Idempotent: a sample whose `id` was already applied is skipped.
 
 ## Conventions
