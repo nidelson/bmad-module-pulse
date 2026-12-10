@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.9"
+# dependencies = ["pyyaml>=6.0"]
+# ///
+"""Measurement ledger: one YAML file per story under `<ledger>/stories/`.
+
+Sessions that could not be tied to a story live in `<ledger>/unassigned.yaml`.
+Files are merged on every write and never mirrored from a source, so a source
+that vanished (a pruned transcript, a deleted run) removes nothing.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+try:
+    import yaml
+except ImportError:  # same contract as the other scripts in this repo
+    print("Error: pyyaml is required (PEP 723 dependency)", file=sys.stderr)
+    sys.exit(2)
+
+STORIES_DIR = "stories"
+UNASSIGNED_FILE = "unassigned.yaml"
+SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+CONFLICT_MARKER = re.compile(r"^(<{7}|>{7})(\s|$)", re.MULTILINE)
+QUALITY_RANK = {"exact": 2, "inflated": 1, "unknown": 0}
+
+
+class LedgerError(Exception):
+    """A ledger problem. The message always names the path or the bad value."""
+
+
+def _normalize_spec(spec_folder: str) -> str:
+    text = spec_folder.replace("\\", "/")
+    while text.startswith("./"):
+        text = text[2:]
+    text = text.rstrip("/")
+    return "" if text == "." else text
+
+
+@dataclass(frozen=True)
+class StoryRef:
+    id: str
+    spec_folder: str = ""
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "spec_folder", _normalize_spec(self.spec_folder))
+
+    @property
+    def filename(self) -> str:
+        if not SAFE_ID.match(self.id):
+            raise LedgerError(f"unsafe story id: {self.id!r}")
+        if not self.spec_folder:
+            return f"{self.id}.yaml"
+        spec = self.spec_folder.rsplit("/", 1)[-1]
+        if not SAFE_ID.match(spec):
+            raise LedgerError(f"unsafe spec folder name: {spec!r} (from {self.spec_folder!r})")
+        return f"{spec}--{self.id}.yaml"
+
+
+def new_story(ref: StoryRef, key: str, source: str) -> dict:
+    return {
+        "identity": {"id": ref.id, "spec_folder": ref.spec_folder, "key": key, "source": source},
+        "status": "open",
+        "metrics": {},
+        "sessions": [],
+    }
+
+
+def _read_yaml(path: Path) -> object:
+    text = path.read_text(encoding="utf-8")
+    if CONFLICT_MARKER.search(text):
+        raise LedgerError(f"{path}: unresolved merge conflict markers; resolve them by hand")
+    try:
+        return yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise LedgerError(f"{path}: invalid YAML ({exc})") from exc
+
+
+def _read_story(path: Path) -> dict:
+    data = _read_yaml(path)
+    if not isinstance(data, dict):
+        raise LedgerError(f"{path}: expected a mapping, found {type(data).__name__}")
+    if not isinstance(data.get("identity"), dict) or "id" not in data["identity"]:
+        raise LedgerError(f"{path}: story has no identity.id")
+    if not isinstance(data.get("sessions"), list):
+        raise LedgerError(f"{path}: story has no sessions list")
+    return data
+
+
+def _stored_spec(story: dict) -> str:
+    return _normalize_spec(str(story["identity"].get("spec_folder") or ""))
+
+
+def _check_owner(path: Path, stored: dict, ref: StoryRef) -> None:
+    if _stored_spec(stored) != ref.spec_folder:
+        raise LedgerError(
+            f"{path}: belongs to spec {_stored_spec(stored)!r}, not {ref.spec_folder!r}"
+        )
+
+
+def _story_path(ledger: Path, ref: StoryRef) -> Path:
+    return ledger / STORIES_DIR / ref.filename
+
+
+def load_story(ledger: Path, ref: StoryRef) -> Optional[dict]:
+    path = _story_path(ledger, ref)
+    if not path.exists():
+        return None
+    story = _read_story(path)
+    _check_owner(path, story, ref)
+    return story
+
+
+def load_all(ledger: Path) -> list:
+    folder = ledger / STORIES_DIR
+    if not folder.is_dir():
+        return []
+    return [_read_story(p) for p in sorted(folder.glob("*.yaml"), key=lambda p: p.name)]
+
+
+def _dump(data: dict) -> bytes:
+    return yaml.safe_dump(data, sort_keys=False, allow_unicode=True).encode("utf-8")
+
+
+def _write_if_changed(path: Path, data: dict) -> bool:
+    payload = _dump(data)
+    if path.exists() and path.read_bytes() == payload:
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return True
+
+
+def save_story(ledger: Path, story: dict) -> bool:
+    identity = story.get("identity") or {}
+    ref = StoryRef(str(identity.get("id", "")), str(identity.get("spec_folder") or ""))
+    path = _story_path(ledger, ref)
+    if path.exists():
+        _check_owner(path, _read_story(path), ref)
+    normalized = {**story, "identity": {**identity, "spec_folder": ref.spec_folder}}
+    return _write_if_changed(path, normalized)
+
+
+def load_unassigned(ledger: Path) -> list:
+    path = ledger / UNASSIGNED_FILE
+    if not path.exists():
+        return []
+    data = _read_yaml(path)
+    if not isinstance(data, dict) or not isinstance(data.get("sessions"), list):
+        raise LedgerError(f"{path}: expected a mapping with a sessions list")
+    return data["sessions"]
+
+
+def save_unassigned(ledger: Path, sessions: list) -> bool:
+    return _write_if_changed(ledger / UNASSIGNED_FILE, {"sessions": list(sessions)})
+
+
+def _rank(session: dict) -> int:
+    return QUALITY_RANK.get(session.get("tokens_quality"), 0)
+
+
+def _merge_one(old: dict, new: dict) -> dict:
+    base = new if old.get("hours") is None else old
+    tokens_from = new if _rank(new) >= _rank(old) else old
+    merged = dict(base)
+    for field in ("usage", "tokens_quality"):
+        if field in tokens_from:
+            merged[field] = tokens_from[field]
+        else:
+            merged.pop(field, None)
+    return merged
+
+
+def merge_sessions(old: list, new: list) -> list:
+    by_key = {(x["run"], x["task"]): dict(x) for x in old}
+    for session in new:
+        key = (session["run"], session["task"])
+        by_key[key] = _merge_one(by_key[key], session) if key in by_key else dict(session)
+    return [by_key[k] for k in sorted(by_key)]
+
+
+def find_story(ledger: Path, text: str) -> dict:
+    stories = load_all(ledger)
+    for field in ("key", "id"):
+        hits = [x for x in stories if str(x["identity"].get(field)) == text]
+        if len(hits) == 1:
+            return hits[0]
+        if hits:
+            names = ", ".join(
+                f"{x['identity'].get('key')} ({x['identity'].get('spec_folder') or 'no spec'})"
+                for x in hits
+            )
+            raise LedgerError(f"{text!r} matches several stories by {field}: {names}")
+    raise LedgerError(f"no story matches {text!r} by key or id")
