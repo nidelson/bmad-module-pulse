@@ -25,7 +25,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from pulse_config import Config, resolve  # noqa: E402
 from pulse_ledger import (  # noqa: E402
     LedgerError, StoryRef, heal_stage, is_stage, load_all, load_stage, load_unassigned,
-    merge_sessions, new_story, relative_spec, save_story, save_unassigned, with_staged_tokens,
+    merge_sessions, new_story, relative_spec, same_story, save_story, save_unassigned,
+    with_staged_tokens,
 )
 from pulse_legacy import add_baseline_samples, import_legacy  # noqa: E402
 from pulse_loop_runs import read_runs  # noqa: E402
@@ -67,6 +68,8 @@ def _load(root: Path, cfg: Config) -> _State:
 def _ref(state: _State, run, key: str):
     """The story a session belongs to, or None (with a warning) when it cannot be filed."""
     ref = StoryRef(key, relative_spec(state.root, run.spec_folder))
+    if not ref.spec_folder:
+        ref = StoryRef(same_story((i for spec, i in state.stories if not spec), key))
     try:
         name = ref.filename
     except LedgerError as exc:

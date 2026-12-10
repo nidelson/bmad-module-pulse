@@ -17,8 +17,9 @@ import re
 import sys
 import tempfile
 from dataclasses import dataclass
+from itertools import takewhile
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 
 try:
     import yaml
@@ -31,6 +32,7 @@ UNASSIGNED_FILE = "unassigned.yaml"
 STAGE_DIR = Path(".bmad-loop/cache/pulse")  # git-ignored by `bmad-loop init`
 SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 CONFLICT_MARKER = re.compile(r"^(<{7}|>{7})(\s|$)", re.MULTILINE)
+SHORT_SEGMENT = re.compile(r"\d+[a-z]?")
 QUALITY_RANK = {"exact": 2, "inflated": 1, "unknown": 0}
 
 
@@ -68,6 +70,22 @@ class StoryRef:
         if not SAFE_ID.match(spec):
             raise LedgerError(f"unsafe spec folder name: {spec!r} (from {self.spec_folder!r})")
         return f"{spec}--{self.id}.yaml"
+
+
+def short_id(key: str) -> Optional[str]:
+    """The story number a key starts with: "15.3" for both "15-3-login" and "15.3"; None without one."""
+    segments = list(takewhile(SHORT_SEGMENT.fullmatch, re.split(r"[-.]", key)))
+    return ".".join(segments) if len(segments) > 1 else None
+
+
+def same_story(ids: Iterable[str], key: str) -> str:
+    """The id `key` is filed under: itself, or the only one of `ids` with its short id.
+
+    `ids` are the stories without a spec folder: inside one, an id is already short.
+    """
+    known, number = list(ids), short_id(key)
+    hits = [i for i in known if number and short_id(i) == number]
+    return hits[0] if key not in known and len(hits) == 1 else key
 
 
 def new_story(ref: StoryRef, key: str, source: str) -> dict:
@@ -299,4 +317,8 @@ def find_story(ledger: Path, text: str) -> dict:
                 for x in hits
             )
             raise LedgerError(f"{text!r} matches several stories by {field}: {names}")
+    loose = {str(x["identity"]["id"]): x for x in stories if not _stored_spec(x)}
+    match = same_story(loose, text)
+    if match in loose:
+        return loose[match]
     raise StoryNotFound(f"no story matches {text!r} by key, id or file name")

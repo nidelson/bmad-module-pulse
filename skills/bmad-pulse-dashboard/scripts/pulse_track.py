@@ -25,7 +25,7 @@ from pulse_ledger import (  # noqa: E402
     LedgerError, StoryNotFound, StoryRef, find_story, load_all, load_story, new_story, relative_spec,
     save_story,
 )
-from pulse_legacy import import_legacy  # noqa: E402
+from pulse_legacy import SOURCE as LEGACY, import_legacy  # noqa: E402
 from pulse_metrics_view import as_pulse_metrics, read_date, story_names  # noqa: E402
 
 SKIPPED = "skipped: loop session; nothing was written, the sync records this story"
@@ -87,10 +87,15 @@ def _locate(cfg: Config, root: Path, key: str, spec_folder: str) -> dict:
         return new_story(StoryRef(key), key, "manual")
 
 
+def _replaced(identity: dict) -> dict:
+    """A new run of a legacy story is no longer what the old file recorded, which must not close it."""
+    return {**identity, "source": "manual"} if identity.get("source") == LEGACY else identity
+
+
 def _merged(story: dict, fields: dict, accept: bool, replace: bool) -> dict:
     if replace:  # a new run: nothing of the old one stays, but identity and sessions do
         story = {k: v for k, v in story.items() if k != "accepted_at"}
-        story = {**story, "status": "open", "metrics": {}}
+        story = {**story, "status": "open", "metrics": {}, "identity": _replaced(story["identity"])}
     metrics = {k: v for k, v in {**(story.get("metrics") or {}), **fields}.items() if v is not None}
     merged = {**story, "metrics": metrics}
     if accept:

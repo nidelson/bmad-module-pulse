@@ -6,7 +6,8 @@
 """Bring the old `pulse_metrics` section into the ledger, and feed the BCP baseline.
 
 The import reads the whole ledger first and never touches a story that is already
-there, so running it on every sync is safe. The old file is never written.
+there, except to close one it imported open and the old file closed since. So running
+it on every sync is safe. The old file is never written.
 """
 
 from __future__ import annotations
@@ -22,7 +23,9 @@ from typing import Callable, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from pulse_config import Config  # noqa: E402
-from pulse_ledger import SAFE_ID, LedgerError, StoryRef, load_all, new_story, save_story  # noqa: E402
+from pulse_ledger import (  # noqa: E402
+    SAFE_ID, LedgerError, StoryRef, load_all, new_story, same_story, save_story,
+)
 from pulse_metrics_view import actual_hours, read_date  # noqa: E402
 
 try:
@@ -87,13 +90,23 @@ def _story(key: str, ref: StoryRef, entry: dict) -> dict:
             "metrics": metrics, "sessions": []}
 
 
+def _closed(stored: dict, fresh: dict) -> Optional[dict]:
+    """A story imported open, with the closing the old file recorded since; None when there is none."""
+    identity = stored["identity"]
+    if identity.get("source") != SOURCE or stored.get("status") == "accepted" or fresh["status"] != "accepted":
+        return None
+    recorded = {k: v for k, v in fresh["metrics"].items() if v is not None}
+    return {**fresh, "identity": identity, "sessions": stored["sessions"],
+            "metrics": {**(stored.get("metrics") or {}), **recorded}}
+
+
 def _plan(cfg: Config, warn: Callable[[str], None]) -> list:
-    """The stories to add; raises LedgerError when the ledger itself is damaged."""
-    owners, known = {}, set()
+    """The stories to add or close; raises LedgerError when the ledger itself is damaged."""
+    owners, known = {}, {}
     for story in load_all(cfg.ledger):
         ref = StoryRef(str(story["identity"]["id"]), str(story["identity"].get("spec_folder") or ""))
         owners[ref.filename] = ref.spec_folder
-        known.add(ref)
+        known[ref] = story
     planned = {}
     for raw_key, entry in _entries(cfg, warn).items():
         key = str(raw_key)
@@ -114,7 +127,7 @@ def _check_dates(key: str, metrics: dict, warn) -> None:
                  f"but sorts as undated")
 
 
-def _add(planned: dict, owners: dict, known: set, key: str, entry: dict, warn) -> None:
+def _add(planned: dict, owners: dict, known: dict, key: str, entry: dict, warn) -> None:
     ref = _ref(key, entry)
     try:
         name = ref.filename
@@ -125,16 +138,22 @@ def _add(planned: dict, owners: dict, known: set, key: str, entry: dict, warn) -
         warn(f"legacy entry {key!r}: spec folders {owners[name]!r} and {ref.spec_folder!r} have the same name, "
              f"so a story of each would share {name}; skipped. Give the folders distinct names")
         return
-    if ref in planned:
-        warn(f"legacy entries {planned[ref]['identity']['key']!r} and {key!r} are the same story; "
+    filed = ref if ref.spec_folder else StoryRef(same_story((r.id for r in known if not r.spec_folder), key))
+    if filed in planned:
+        warn(f"legacy entries {planned[filed]['identity']['key']!r} and {key!r} are the same story; "
              f"the first one was kept")
-    elif ref not in known:
-        planned[ref] = _story(key, ref, entry)
-        _check_dates(key, planned[ref]["metrics"], warn)
+        return
+    fresh = _story(key, ref, entry)
+    story = _closed(known[filed], fresh) if filed in known else fresh
+    if story is not None:
+        planned[filed] = story
+        _check_dates(key, fresh["metrics"], warn)
+    elif filed != ref:
+        warn(f"legacy entry {key!r} is the story {filed.id!r}, already in the ledger; it was not imported")
 
 
 def import_legacy(cfg: Config, warn: Optional[Callable[[str], None]] = None) -> list:
-    """Import entries that are not yet in the ledger; return their keys."""
+    """Import entries that are not yet in the ledger, close those closed since; return their keys."""
     stories = _plan(cfg, warn or (lambda message: None))
     for story in stories:
         save_story(cfg.ledger, story)
