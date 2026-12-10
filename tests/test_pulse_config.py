@@ -1,7 +1,9 @@
 """Config of the ledger: a resolver that fails stops PULSE, and estimates are read in hours."""
 
+import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -76,6 +78,13 @@ def test_absent_config_files_are_silent(tmp_path, capsys):
     (tmp_path / "_bmad" / "config.yaml").write_text("", encoding="utf-8")
     assert resolve(tmp_path).ledger == tmp_path / "_bmad-output" / "pulse"
     assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("script", [SYNC, SCRIPTS.parents[1] / "bmad-pulse-setup/assets/loop-plugin/sync-ledger.py"])
+def test_uv_gives_the_entry_points_a_python_the_core_resolver_accepts(script):
+    """With `>=3.9`, uv may pick an old Python: the resolver fails and nothing is recorded."""
+    header = re.search(r"^# /// script\n(.*?)^# ///$", script.read_text(encoding="utf-8"), re.M | re.S).group(1)
+    assert tomllib.loads(re.sub(r"^# ?", "", header, flags=re.M))["requires-python"] == ">=3.11"
 
 
 # ── estimates that are not hours ─────────────────────────────────────────────

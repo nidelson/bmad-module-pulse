@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # /// script
-# requires-python = ">=3.9"
+# requires-python = ">=3.11"  # for BMAD's resolve_config.py; the code itself runs on 3.9 (plain `python3` fallback)
 # dependencies = ["pyyaml>=6.0"]
 # ///
 """Sync bmad-loop runs into the measurement ledger. No LLM, no network.
