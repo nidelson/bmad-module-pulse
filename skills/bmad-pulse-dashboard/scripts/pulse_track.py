@@ -22,7 +22,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from pulse_config import Config  # noqa: E402
 from pulse_ledger import (  # noqa: E402
-    LedgerError, StoryNotFound, StoryRef, find_story, load_all, load_story, new_story, save_story,
+    LedgerError, StoryNotFound, StoryRef, find_story, load_all, load_story, new_story, relative_spec,
+    save_story,
 )
 from pulse_legacy import import_legacy  # noqa: E402
 from pulse_metrics_view import as_pulse_metrics, read_date, story_names  # noqa: E402
@@ -76,9 +77,9 @@ def parse_fields(text: str) -> dict:
     return fields
 
 
-def _locate(cfg: Config, key: str, spec_folder: str) -> dict:
+def _locate(cfg: Config, root: Path, key: str, spec_folder: str) -> dict:
     if spec_folder:
-        ref = StoryRef(key.rsplit(".", 1)[-1], spec_folder)
+        ref = StoryRef(key.rsplit(".", 1)[-1], relative_spec(root, spec_folder))
         return load_story(cfg.ledger, ref) or new_story(ref, key, "manual")
     try:
         return find_story(cfg.ledger, key)
@@ -86,7 +87,10 @@ def _locate(cfg: Config, key: str, spec_folder: str) -> dict:
         return new_story(StoryRef(key), key, "manual")
 
 
-def _merged(story: dict, fields: dict, accept: bool) -> dict:
+def _merged(story: dict, fields: dict, accept: bool, replace: bool) -> dict:
+    if replace:  # a new run: nothing of the old one stays, but identity and sessions do
+        story = {k: v for k, v in story.items() if k != "accepted_at"}
+        story = {**story, "status": "open", "metrics": {}}
     metrics = {k: v for k, v in {**(story.get("metrics") or {}), **fields}.items() if v is not None}
     merged = {**story, "metrics": metrics}
     if accept:
@@ -96,12 +100,13 @@ def _merged(story: dict, fields: dict, accept: bool) -> dict:
     return merged
 
 
-def set_fields(cfg: Config, key: str, spec_folder: str, fields_text: str, accept: bool) -> object:
+def set_fields(cfg: Config, root: Path, key: str, spec_folder: str, fields_text: str,
+               accept: bool, replace: bool = False) -> object:
     """Merge `fields` into the story's metrics; returns the entry, or None inside a loop session."""
     fields = parse_fields(fields_text)
     if in_loop_session():
         return None
     _import_legacy(cfg)
-    story = _merged(_locate(cfg, key, spec_folder), fields, accept)
+    story = _merged(_locate(cfg, root, key, spec_folder), fields, accept, replace)
     save_story(cfg.ledger, story)
     return _view(cfg, story)

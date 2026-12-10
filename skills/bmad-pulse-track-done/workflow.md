@@ -95,7 +95,7 @@ The keys this workflow uses:
 Metrics live in the measurement ledger, not in `{sprint_status_file}`. Never read or write a `pulse_metrics:` section by hand.
 
 - **Read:** `python3 {skill-root}/../bmad-pulse-dashboard/scripts/pulse_sync.py get --project-root {project-root} --story {story_id}` prints the story's entry as JSON (`null` when there is none). Without `--story` it prints every entry, keyed by story. "The story's entry" below is what `get --story` prints, and `pulse_metrics[story].x` names its field `x`.
-- **Write:** `python3 {skill-root}/../bmad-pulse-dashboard/scripts/pulse_sync.py set --project-root {project-root} --story {story_id} --fields '<JSON object>'` (add `--accept` to mark the story accepted). The fields merge over what the story already records; a `null` value removes a field. Add `--spec-folder {spec_folder}` when the story comes from a spec folder. The script prints the resulting entry.
+- **Write:** `python3 {skill-root}/../bmad-pulse-dashboard/scripts/pulse_sync.py set --project-root {project-root} --story {story_id} --fields '<JSON object>'` (add `--accept` to mark the story accepted). The fields merge over what the story already records; a `null` value removes a field. Add `--replace` only when the user confirmed overwriting a previous run: it discards the stored metrics, reopens the story and drops its accepted time, keeping the story's identity and sessions. Add `--spec-folder {spec_folder}` when the story comes from a spec folder. The script prints the resulting entry.
 - **Quoting:** put the JSON in single quotes, as in `--fields '{"review_cycles": 1}'`. For text that contains an apostrophe, write it as `\u0027` inside the JSON.
 - If the script prints `skipped: loop session`, stop without writing anything: the sync records this story. Also stop the workflow's later steps for this story (the metrics card, post-metric hooks, the trends, the dashboard and `on_complete`).
 
@@ -111,8 +111,8 @@ Metrics live in the measurement ledger, not in `{sprint_status_file}`. Never rea
 
 ### Step 2: Record Completion
 
-1. Run `get --story {story_id}` to find the story's entry (if there is none, see the last BEHAVIOR RESTRICTION)
-2. Record the `end_ts` field with the current ISO 8601 timestamp: run `set --accept --fields '{"end_ts": "<current ISO 8601 timestamp>"}'` now, before the questions below. `--accept` stamps the story as accepted at that time.
+1. Run `get --story {story_id}` to find the story's entry. If there is no entry, or an entry without `start_ts`, warn, suggest running track-start or track-backfill, and stop: write nothing.
+2. Record the `end_ts` field with the current ISO 8601 timestamp: run `set --fields '{"end_ts": "<current ISO 8601 timestamp>"}'` now, before the questions below, without `--accept`: the story is not accepted until its metrics are complete.
 3. Ask the user: "How many review cycles were needed?" → `review_cycles`
 4. Ask (optional): "Effective AI working time? (leave empty to use wall-clock)" → `effective_hours`
 5. Ask about halts >2min (skip if `effective_hours` was provided — wall-clock is being overridden):
@@ -200,7 +200,7 @@ first_pass = review_cycles == 1
 - Floor `actual_hours` at 0.01h to avoid divide-by-zero in `leverage_ratio`.
 - Document the subtraction in the card (the ledger holds JSON, which has no comments) so the math is traceable, e.g.: `actual_hours 0.65 = 46min wall-clock - 7min approval_wait_admin_merge_decision`
 
-Collect the fields below into one JSON object and record them with a single `set` call (`--fields`) at the end of this step; the derived fields are computed and passed as shown.
+Collect the fields below into one JSON object and record them with a single `set` call (`--fields`) at the end of this step; the derived fields are computed and passed as shown. Pass `end_ts` again in this call and add `--accept`: this is the only call that accepts the story (its accepted time is that `end_ts`). The later `process_health` call has no `--accept`.
 
 1. Add the `review_cycles` field with the value provided by the user
 2. Add the `actual_hours` field with the calculated value (with traceability comment when halts were subtracted)

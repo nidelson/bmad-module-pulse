@@ -205,6 +205,16 @@ def stem_of(story: dict) -> str:
     return StoryRef(str(identity["id"]), str(identity.get("spec_folder") or "")).filename[:-len(".yaml")]
 
 
+def relative_spec(root: Path, spec: str) -> str:
+    """A spec folder as the ledger files it: relative to the project root when it lies inside it."""
+    if spec and os.path.isabs(spec):
+        try:
+            return Path(spec).resolve().relative_to(root.resolve()).as_posix()
+        except ValueError:
+            return spec
+    return spec
+
+
 def find_story(ledger: Path, text: str) -> dict:
     stories = load_all(ledger)
     for field in ("key", "id", "stem"):

@@ -137,3 +137,42 @@ def test_skills_write_only_through_the_script(skill):
     assert "pulse_metrics:` section of" not in text
     assert "skipped: loop session" in text
     assert "DO NOT write metrics by hand: only through `pulse_sync.py set`" in text
+
+
+def test_replace_discards_the_old_run(tmp_path):
+    cli(tmp_path, "set", "--story", "k", "--accept", "--fields", DONE)
+    cli(tmp_path, "set", "--story", "k", "--replace", "--fields", START)
+    (story,) = load_all(resolve(tmp_path).ledger)
+    assert story["metrics"] == {"start_ts": "2026-01-02T10:00:00", "estimated_hours": 4}
+    assert story["status"] == "open" and "accepted_at" not in story
+
+
+def test_replace_with_accept_applies_the_accept(tmp_path):
+    cli(tmp_path, "set", "--story", "k", "--fields", START)
+    cli(tmp_path, "set", "--story", "k", "--replace", "--accept", "--fields", DONE)
+    (story,) = load_all(resolve(tmp_path).ledger)
+    assert story["status"] == "accepted" and set(story["metrics"]) == {"end_ts", "actual_hours"}
+
+
+def test_replace_keeps_the_sessions(tmp_path):
+    cfg = resolve(tmp_path)
+    s = new_story(StoryRef("k"), "k", "bmad-loop")
+    save_story(cfg.ledger, {**s, "sessions": [{"run": "r", "task": "t", "hours": 1.0}]})
+    cli(tmp_path, "set", "--story", "k", "--replace", "--fields", START)
+    assert load_all(cfg.ledger)[0]["sessions"] == [{"run": "r", "task": "t", "hours": 1.0}]
+
+
+def test_absolute_spec_folder_is_made_root_relative(tmp_path):
+    spec = tmp_path / "plans" / "s"
+    r = cli(tmp_path, "set", "--story", "4.2", "--spec-folder", str(spec), "--fields", START)
+    assert r.returncode == 0, r.stderr
+    assert load_all(resolve(tmp_path).ledger)[0]["identity"]["spec_folder"] == "plans/s"
+
+
+def test_track_done_accepts_only_after_the_derived_fields():
+    text = workflow("track-done")
+    execution = text[text.index("## EXECUTION"):]
+    derived = execution.index("record them with a single `set` call")
+    assert "--accept" not in execution[:derived].replace("without `--accept`", "")
+    assert "--accept" in execution[derived:]
+    assert "no entry, or an entry without `start_ts`" in execution

@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from pulse_config import Config, resolve  # noqa: E402
 from pulse_ledger import (  # noqa: E402
     LedgerError, StoryRef, load_all, load_unassigned,
-    merge_sessions, new_story, save_story, save_unassigned,
+    merge_sessions, new_story, relative_spec, save_story, save_unassigned,
 )
 from pulse_legacy import add_baseline_samples, import_legacy  # noqa: E402
 from pulse_loop_runs import read_runs  # noqa: E402
@@ -63,18 +62,9 @@ def _load(root: Path, cfg: Config) -> _State:
     return _State(root, cfg, stories, owners, list(loaded), loaded)
 
 
-def _relative(root: Path, spec: str) -> str:
-    if spec and os.path.isabs(spec):
-        try:
-            return Path(spec).resolve().relative_to(root.resolve()).as_posix()
-        except ValueError:
-            return spec
-    return spec
-
-
 def _ref(state: _State, run, key: str):
     """The story a session belongs to, or None (with a warning) when it cannot be filed."""
-    ref = StoryRef(key, _relative(state.root, run.spec_folder))
+    ref = StoryRef(key, relative_spec(state.root, run.spec_folder))
     try:
         name = ref.filename
     except LedgerError as exc:
@@ -238,6 +228,7 @@ def main(argv=None) -> int:
     three.add_argument("--story", required=True, help="story key or id")
     three.add_argument("--spec-folder", default="", help="spec folder the story belongs to")
     three.add_argument("--fields", required=True, help="JSON object merged into the metrics; null removes a field")
+    three.add_argument("--replace", action="store_true", help="discard the stored metrics and reopen the story first")
     three.add_argument("--accept", action="store_true", help="mark the story accepted")
     for each in (one, two, three):
         each.add_argument("--project-root", type=Path, required=True)
@@ -255,7 +246,7 @@ def main(argv=None) -> int:
             print(json.dumps(get(cfg, args.story), indent=2, ensure_ascii=False, default=str))
             return 0
         if args.command == "set":
-            entry = set_fields(cfg, args.story, args.spec_folder, args.fields, args.accept)
+            entry = set_fields(cfg, args.project_root, args.story, args.spec_folder, args.fields, args.accept, args.replace)
             print(SKIPPED if entry is None else json.dumps(entry, indent=2, ensure_ascii=False, default=str))
             return 0
         report = sync(args.project_root, cfg, not args.no_recalibrate)

@@ -93,7 +93,7 @@ The keys this workflow uses:
 Metrics live in the measurement ledger, not in `{sprint_status_file}`. Never read or write a `pulse_metrics:` section by hand.
 
 - **Read:** `python3 {skill-root}/../bmad-pulse-dashboard/scripts/pulse_sync.py get --project-root {project-root} --story {story_id}` prints the story's entry as JSON (`null` when there is none). Without `--story` it prints every entry, keyed by story. "The story's entry" below is what `get --story` prints, and `pulse_metrics[story].x` names its field `x`.
-- **Write:** `python3 {skill-root}/../bmad-pulse-dashboard/scripts/pulse_sync.py set --project-root {project-root} --story {story_id} --fields '<JSON object>'`. The fields merge over what the story already records; a `null` value removes a field. Add `--spec-folder {spec_folder}` when the story comes from a spec folder. The script prints the resulting entry.
+- **Write:** `python3 {skill-root}/../bmad-pulse-dashboard/scripts/pulse_sync.py set --project-root {project-root} --story {story_id} --fields '<JSON object>'`. The fields merge over what the story already records; a `null` value removes a field. Add `--replace` only when the user confirmed overwriting a previous run: it discards the stored metrics, reopens the story and drops its accepted time, keeping the story's identity and sessions. Add `--spec-folder {spec_folder}` when the story comes from a spec folder. The script prints the resulting entry.
 - **Quoting:** put the JSON in single quotes, as in `--fields '{"review_cycles": 1}'`. For text that contains an apostrophe, write it as `\u0027` inside the JSON.
 - If the script prints `skipped: loop session`, stop without writing anything: the sync records this story. Also stop the workflow's later steps for this story (the drift check, the confirmation card and `on_complete`).
 
@@ -132,7 +132,7 @@ Metrics live in the measurement ledger, not in `{sprint_status_file}`. Never rea
 
 ### Step 3: Record in the ledger
 
-1. Run `get --story {story_id}`. If an entry already exists for this story, ask whether to overwrite it.
+1. Run `get --story {story_id}`. If an entry already exists for this story, ask whether to overwrite it; if the user confirms, pass `--replace` to the `set` call below.
 2. Run `set` once with these fields as the JSON object (`--fields`):
    - `start_ts`: current ISO 8601 timestamp
    - `estimated_hours`: value extracted from the `pulse_field_estimated_hours` field

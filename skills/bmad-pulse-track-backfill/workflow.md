@@ -94,14 +94,12 @@ The keys this workflow uses:
 > snapshots the read-only `bcp.*` block for audit. It never writes the
 > story frontmatter and never touches the BCP baseline file.
 
-### Paths
-
 ### Ledger access
 
 Metrics live in the measurement ledger, not in the sprint-status file. Never read or write a `pulse_metrics:` section by hand.
 
 - **Read:** `python3 {skill-root}/../bmad-pulse-dashboard/scripts/pulse_sync.py get --project-root {project-root} --story {story_id}` prints the story's entry as JSON (`null` when there is none). Without `--story` it prints every entry, keyed by story. "The story's entry" below is what `get --story` prints, and `pulse_metrics[story].x` names its field `x`.
-- **Write:** `python3 {skill-root}/../bmad-pulse-dashboard/scripts/pulse_sync.py set --project-root {project-root} --story {story_id} --fields '<JSON object>'` (add `--accept`: a backfilled story is finished). The fields merge over what the story already records; a `null` value removes a field. Add `--spec-folder {spec_folder}` when the story comes from a spec folder. The script prints the resulting entry.
+- **Write:** `python3 {skill-root}/../bmad-pulse-dashboard/scripts/pulse_sync.py set --project-root {project-root} --story {story_id} --fields '<JSON object>'` (add `--accept`: a backfilled story is finished). The fields merge over what the story already records; a `null` value removes a field. Add `--replace` only when the user confirmed overwriting a previous run: it discards the stored metrics, reopens the story and drops its accepted time, keeping the story's identity and sessions. Add `--spec-folder {spec_folder}` when the story comes from a spec folder. The script prints the resulting entry.
 - **Quoting:** put the JSON in single quotes, as in `--fields '{"review_cycles": 1}'`. For text that contains an apostrophe, write it as `\u0027` inside the JSON.
 - If the script prints `skipped: loop session`, stop without writing anything: the sync records this story. Also stop the workflow's later steps for this story (the confirmation card, the dashboard refresh and `on_complete`).
 
@@ -134,6 +132,7 @@ Any of `story_id`, `--hi`, `--hf` missing → prompt the user for the missing va
 3. Run `get --story {story_id}`. If an entry already exists for `story_id`:
    - If it has both `start_ts` and `end_ts` and **no** `retroactive: true`, warn: this looks like real-time tracked data — backfilling would overwrite genuine measurements. Ask for explicit confirmation before proceeding.
    - Otherwise ask whether to overwrite the existing (likely earlier backfill) entry.
+   - When the user confirms overwriting, pass `--replace` to the `set` call in Step 5.
 
 ### Step 3: Extract Story Data (read-only)
 
